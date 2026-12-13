@@ -1,0 +1,44 @@
+# Python & virtual environments
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Build & packaging outputs
+build/
+dist/
+dist_installer/
+*.log
+installer_assets/SetupWizardUI.exe
+
+# User data, credentials, profiles & runtime artifacts (NEVER commit)
+.env
+.env.*
+.header
+accounts.json
+cloud_auth.json
+config.json
+tokens.json
+triggers.json
+chat_histories.json
+installer_prefs.json
+webview_profile/
+webview_profiles/
+backups/
+logs/
+captures/
+
+# Vendored third-party snapshots & scratch reference docs
+vendor/
+references/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

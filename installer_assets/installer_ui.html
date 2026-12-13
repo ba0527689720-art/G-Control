@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>התקנת Gemini Control</title>
+  <style>
+    :root {
+      --bg-surface: #FFFFFF;
+      --bg-pearl: #F4F4F5;
+      --bg-pearl-hover: #EAECEF;
+      --border-thin: #E4E4E7;
+      --border-med: #D4D4D8;
+      --text-primary: #18181B;
+      --text-secondary: #52525B;
+      --text-muted: #71717A;
+      --btn-dark: #18181B;
+      --btn-dark-hover: #27272A;
+      --ok: #16A34A;
+      --shadow-soft: 0 2px 8px rgba(15, 23, 42, 0.04);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Segoe UI", system-ui, -apple-system, Arial, sans-serif;
+      background: var(--bg-surface);
+      color: var(--text-primary);
+      user-select: none;
+    }
+
+    button { font-family: inherit; color: inherit; cursor: pointer; border: none; background: none; }
+
+    .installer-window {
+      width: 100%;
+      height: 100%;
+      background: var(--bg-surface);
+      border-radius: 18px;
+      border: 1px solid rgba(24, 24, 27, 0.10);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .win-chrome {
+      height: 40px;
+      flex-shrink: 0;
+      background: var(--bg-pearl);
+      border-bottom: 1px solid var(--border-thin);
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      direction: ltr;
+      user-select: none;
+    }
+    .win-brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+    }
+    .brand-logo {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      object-fit: cover;
+      border: 1px solid var(--border-thin);
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+    .win-controls { display: flex; gap: 4px; }
+    .win-btn {
+      width: 28px;
+      height: 26px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      color: var(--text-secondary);
+      font-size: 12px;
+    }
+    .win-btn:hover { background: var(--bg-pearl-hover); color: var(--text-primary); }
+    .win-btn:disabled { opacity: 0.4; cursor: default; }
+
+    .wizard-header {
+      padding: 13px 24px 13px;
+      border-bottom: 1px solid var(--border-thin);
+      display: flex;
+      flex-direction: column;
+      gap: 11px;
+      flex-shrink: 0;
+    }
+
+    .stepper {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border-thin);
+      padding-bottom: 10px;
+      gap: 12px;
+    }
+
+    .step-item {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--text-muted);
+      padding-bottom: 8px;
+      margin-bottom: -11px;
+      border-bottom: 2px solid transparent;
+      white-space: nowrap;
+      transition: color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .step-num {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+
+    .step-item.active {
+      color: var(--text-primary);
+      font-weight: 700;
+      border-bottom-color: var(--text-primary);
+    }
+    .step-item.active .step-num {
+      color: var(--text-primary);
+    }
+
+    .step-item.done {
+      color: var(--text-secondary);
+      font-weight: 600;
+    }
+    .step-item.done .step-num {
+      color: var(--ok);
+    }
+
+    .header-texts h1 {
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .header-texts p {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      margin-top: 3px;
+    }
+
+    .wizard-body {
+      flex: 1;
+      padding: 15px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+
+    .step-view {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      flex: 1;
+    }
+    .step-view.active { display: flex; }
+
+    .pearl-card {
+      background: var(--bg-pearl);
+      border: 1px solid var(--border-thin);
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .card-heading {
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text-primary);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .task-row {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+      border-radius: 11px;
+      padding: 10px 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+    }
+
+    .policy-consent-row {
+      background: var(--bg-pearl);
+      border: 1px solid var(--border-thin);
+      border-radius: 12px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .policy-consent-row:hover { border-color: var(--border-med); }
+    .policy-consent-row.checked {
+      border-color: var(--btn-dark);
+      background: #FAFAFA;
+    }
+    .policy-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .policy-check {
+      width: 18px;
+      height: 18px;
+      border-radius: 5px;
+      border: 1.5px solid var(--border-med);
+      background: var(--bg-surface);
+      display: grid;
+      place-items: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: transparent;
+      flex-shrink: 0;
+      transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .policy-consent-row.checked .policy-check {
+      background: var(--btn-dark);
+      border-color: var(--btn-dark);
+      color: #FFFFFF;
+    }
+    .policy-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text-primary);
+      line-height: 1.35;
+    }
+    .policy-open-btn {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+      color: var(--text-primary);
+      font-size: 11.5px;
+      font-weight: 600;
+      padding: 5px 11px;
+      border-radius: 8px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .policy-open-btn:hover {
+      background: var(--bg-pearl-hover);
+      border-color: var(--border-med);
+    }
+
+    .policy-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(24, 24, 27, 0.36);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+      z-index: 50;
+      border-radius: 18px;
+    }
+    .policy-backdrop.open { display: flex; }
+    .policy-modal {
+      width: 100%;
+      max-width: 570px;
+      max-height: 440px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+      border-radius: 16px;
+      box-shadow: 0 18px 44px rgba(15, 23, 42, 0.20);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .policy-modal-header {
+      padding: 13px 18px;
+      background: var(--bg-pearl);
+      border-bottom: 1px solid var(--border-thin);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .policy-modal-title {
+      font-size: 14px;
+      font-weight: 700;
+      color: var(--text-primary);
+    }
+    .policy-modal-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 14px 18px;
+      font-size: 12px;
+      line-height: 1.62;
+      color: var(--text-secondary);
+      user-select: text;
+    }
+    .policy-modal-body h3 {
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text-primary);
+      margin: 12px 0 5px;
+    }
+    .policy-modal-body h3:first-child { margin-top: 0; }
+    .policy-modal-body ul {
+      padding-right: 18px;
+      margin: 4px 0 8px;
+    }
+    .policy-modal-body li { margin-bottom: 3px; }
+    .policy-modal-body code {
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      background: var(--bg-pearl);
+      border: 1px solid var(--border-thin);
+      border-radius: 5px;
+      padding: 0 5px;
+      direction: ltr;
+      display: inline-block;
+      color: var(--text-primary);
+    }
+    .policy-modal-footer {
+      padding: 11px 18px;
+      border-top: 1px solid var(--border-thin);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bg-surface);
+      flex-shrink: 0;
+    }
+    .task-row:hover { border-color: var(--border-med); }
+    .task-title { font-size: 13.5px; font-weight: 600; }
+    .task-desc { font-size: 11.5px; color: var(--text-secondary); margin-top: 2px; }
+
+    .switch {
+      width: 38px;
+      height: 22px;
+      border-radius: 999px;
+      background: var(--bg-pearl);
+      border: 1px solid var(--border-med);
+      position: relative;
+      transition: background 0.16s ease, border-color 0.16s ease;
+      flex-shrink: 0;
+    }
+    .switch.on {
+      background: var(--btn-dark);
+      border-color: var(--btn-dark);
+    }
+    .switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      right: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #FFFFFF;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
+      transition: transform 0.16s ease;
+    }
+    .switch.on::after { transform: translateX(-16px); }
+
+    .install-progress-card {
+      background: var(--bg-pearl);
+      border: 1px solid var(--border-thin);
+      border-radius: 15px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-top: 8px;
+    }
+    .install-top-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .install-phase { font-size: 14px; font-weight: 700; }
+    .install-pct {
+      font-size: 13px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--border-thin);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--btn-dark);
+      transition: width 0.2s ease;
+    }
+
+    .install-subphases {
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      padding-top: 4px;
+    }
+    .subphase-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--text-muted);
+    }
+    .subphase-item.done { color: var(--ok); font-weight: 600; }
+    .subphase-item.active { color: var(--text-primary); font-weight: 600; }
+
+    .tech-toggle {
+      align-self: flex-start;
+      font-size: 11.5px;
+      color: var(--text-muted);
+      padding: 3px 0;
+    }
+    .tech-toggle:hover { color: var(--text-primary); }
+    .tech-file-line {
+      display: none;
+      font-family: ui-monospace, Consolas, monospace;
+      font-size: 11px;
+      color: var(--text-muted);
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+      border-radius: 8px;
+      padding: 6px 10px;
+      direction: ltr;
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tech-file-line.open { display: block; }
+
+    .wizard-footer {
+      height: 62px;
+      flex-shrink: 0;
+      border-top: 1px solid var(--border-thin);
+      padding: 0 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg-surface);
+    }
+
+    .btn-primary {
+      background: var(--btn-dark);
+      color: #FFFFFF;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 9px 18px;
+      border-radius: 10px;
+      box-shadow: var(--shadow-soft);
+    }
+    .btn-primary:hover { background: var(--btn-dark-hover); }
+    .btn-primary:disabled { opacity: 0.42; cursor: not-allowed; }
+
+    .btn-secondary {
+      background: var(--bg-surface);
+      border: 1px solid var(--border-thin);
+      color: var(--text-primary);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 9px 16px;
+      border-radius: 10px;
+    }
+    .btn-secondary:hover { background: var(--bg-pearl); border-color: var(--border-med); }
+    .btn-secondary:disabled { opacity: 0.5; cursor: default; }
+  </style>
+</head>
+<body>
+  <div class="installer-window">
+    <div class="win-chrome" id="win-chrome">
+      <div class="win-brand">
+        <img class="brand-logo" src="robot_icon.ico" alt="Gemini Control" />
+        <span>Gemini Control</span>
+      </div>
+      <div class="win-controls">
+        <button class="win-btn" id="btn-win-min" title="מזער" onclick="sendMsg({type:'minimize'})">─</button>
+        <button class="win-btn" id="btn-win-close" title="סגור" onclick="requestCancel()">✕</button>
+      </div>
+    </div>
+
+    <div class="wizard-header">
+      <div class="stepper" id="stepper">
+        <div class="step-item active" data-step="1">
+          <span class="step-num">1.</span>
+          <span>הגדרות התקנה</span>
+        </div>
+        <div class="step-item" data-step="2">
+          <span class="step-num">2.</span>
+          <span>התקנת קבצים</span>
+        </div>
+        <div class="step-item" data-step="3">
+          <span class="step-num">3.</span>
+          <span>גוגל ופרויקט</span>
+        </div>
+        <div class="step-item" data-step="4">
+          <span class="step-num">4.</span>
+          <span>סיום</span>
+        </div>
+      </div>
+
+      <div class="header-texts">
+        <h1 id="hdr-title">ברוכים הבאים ל-Gemini Control</h1>
+        <p id="hdr-sub">שלב 1 מתוך 4 — בחר את העדפות ההתקנה וההפעלה במחשב</p>
+      </div>
+    </div>
+
+    <div class="wizard-body">
+      <div class="step-view active" id="view-step-1">
+        <div class="pearl-card">
+          <div class="card-heading">אפשרויות הפעלה והתקנה</div>
+
+          <div class="task-row" data-task="desktopicon" onclick="toggleSwitch(this)">
+            <div>
+              <div class="task-title">קיצור דרך בשולחן העבודה</div>
+              <div class="task-desc">גישה מהירה לתוכנה ישירות משולחן העבודה</div>
+            </div>
+            <div class="switch on"></div>
+          </div>
+
+          <div class="task-row" data-task="autostart" onclick="toggleSwitch(this)">
+            <div>
+              <div class="task-title">הפעלה אוטומטית עם עליית המחשב</div>
+              <div class="task-desc">שומר על השרת והטריגרים זמינים ברקע מיד בהדלקה</div>
+            </div>
+            <div class="switch on"></div>
+          </div>
+
+          <div class="task-row" data-task="minimizetray" onclick="toggleSwitch(this)">
+            <div>
+              <div class="task-title">מזעור שקט למגש המערכת ליד השעון</div>
+              <div class="task-desc">סגירת החלון מעבירה את התוכנה לרקע בלי להפריע לעבודה</div>
+            </div>
+            <div class="switch on"></div>
+          </div>
+        </div>
+
+        <div class="policy-consent-row" id="policy-consent-row" onclick="togglePolicyConsent()" role="checkbox" aria-checked="false" tabindex="0">
+          <div class="policy-left">
+            <div class="policy-check" id="policy-check-box">✓</div>
+            <div class="policy-label">קראתי ואני מאשר/ת את מדיניות הפרטיות, תנאי השימוש והרשאות המערכת</div>
+          </div>
+          <button type="button" class="policy-open-btn" onclick="openPolicyModal(event)">צפה במדיניות</button>
+        </div>
+      </div>
+
+      <div class="step-view" id="view-step-2">
+        <div class="install-progress-card">
+          <div class="install-top-row">
+            <span class="install-phase" id="inst-phase">פורס ומכין את קבצי המערכת...</span>
+            <span class="install-pct" id="inst-pct">0%</span>
+          </div>
+
+          <div class="progress-track">
+            <div class="progress-fill" id="inst-fill"></div>
+          </div>
+
+          <div class="install-subphases">
+            <div class="subphase-item active" id="sub-p1">● מעתיק רכיבי ליבה וממשק עבודה</div>
+            <div class="subphase-item" id="sub-p2">○ מתקין ומגדיר את דרייבר השליטה במחשב</div>
+            <div class="subphase-item" id="sub-p3">○ מכין קיצורי דרך ומעבר חלק לחיבור גוגל</div>
+          </div>
+
+          <button class="tech-toggle" onclick="document.getElementById('tech-file-line').classList.toggle('open')">
+            הצג פרטים טכניים
+          </button>
+          <div class="tech-file-line" id="tech-file-line">
+            מכין את תיקיית ההתקנה...
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="wizard-footer">
+      <div style="display:flex; gap:8px;">
+        <button class="btn-secondary" id="btn-cancel" onclick="requestCancel()">ביטול</button>
+      </div>
+      <button class="btn-primary" id="btn-next" onclick="startInstall()" disabled title="יש לאשר תחילה את מדיניות השימוש והפרטיות">המשך והתקן</button>
+    </div>
+
+    <div class="policy-backdrop" id="policy-modal-backdrop" onclick="if (event.target === this) closePolicyModal()">
+      <div class="policy-modal" role="dialog" aria-modal="true" aria-labelledby="policy-modal-title">
+        <div class="policy-modal-header">
+          <div class="policy-modal-title" id="policy-modal-title">מדיניות פרטיות, תנאי שימוש ואישור הרשאות – Gemini Control</div>
+          <button type="button" class="win-btn" onclick="closePolicyModal()" title="סגור">✕</button>
+        </div>
+        <div class="policy-modal-body">
+          <h3>1. מהות המערכת</h3>
+          <p><strong>Gemini Control</strong> היא מערכת שליטה ואוטומציה מקומית למחשב (Windows) ולדפדפן, המקשרת בין סביבת העבודה שלך ב-Google AI Studio / שרת הענן האישי שלך (<code>*.run.app</code>) לבין תוכנת הדסקטופ המקומית.</p>
+
+          <h3>2. הרשאות מערכת ופעולות שהתוכנה עשויה לבצע</h3>
+          <ul>
+            <li><strong>שליטה בממשק המחשב ובמסך (<code>cua-driver</code>):</strong> איתור חלונות, קריאת עצי נגישות, צילומי מסך, הגדלת אזורים (<code>zoom</code>), וביצוע פעולות עכבר ומקלדת כברירת מחדל ברקע. הקלטת מסך מתבצעת רק בעת הפעלה יזומה.</li>
+            <li><strong>ניהול קבצים והרצת פקודות:</strong> קריאה, חיפוש, עריכה וכתיבה של קבצים (כולל מדיה ומסמכים), והרצת פקודות מערכת. לפני כל שינוי של קובץ קיים נוצר אוטומטית גיבוי עם חותמת זמן ו-SHA-256 בתיקיית <code>backups</code> עם אפשרות שחזור מיידית.</li>
+            <li><strong>אוטומציה בדפדפן וחשבונות:</strong> שליטה בכרטיסיות דפדפן (Chrome CDP / WebView2), התחברות לחשבונות Google בפרופילים מקומיים מבודדים, הקמת פרויקטים (Remix) והרצת טריגרים מתוזמנים.</li>
+            <li><strong>פעולה ברקע:</strong> בהתאם לבחירתך, הפעלה אוטומטית עם Windows ומזעור למגש המערכת ליד השעון.</li>
+          </ul>
+
+          <h3>3. פרטיות, אחסון מקומי והעברת מידע לענן</h3>
+          <ul>
+            <li><strong>שמירה מקומית בלבד:</strong> כל ההגדרות, החשבונות, הטריגרים, עוגיות הפרופילים (<code>webview_profiles</code>), הגיבויים ויומני הפעילות נשמרים מקומית במחשבך תחת <code>%LocalAppData%\GeminiControl</code> ואינם נשלחים למפתחי התוכנה.</li>
+            <li><strong>תקשורת ענן:</strong> בעת חיבור פעיל מועברים דרך חיבור מוצפן (<code>HTTPS</code>/<code>WSS</code>) צילומי מסך, פקודות ותוצאות אך ורק מול כתובת שרת הענן האישי שלך וחשבון ה-Google המחובר. טלמטריית <code>cua-driver</code> כבויה.</li>
+            <li><strong>עדכונים:</strong> בדיקת עדכונים מתבצעת מול GitHub Releases; הורדה והתקנה מופעלות רק באישורך.</li>
+          </ul>
+
+          <h3>4. מצבי בטיחות ואחריות המשתמש</h3>
+          <ul>
+            <li>באפשרותך לבחור בהגדרות בין <strong>גישה מלאה (<code>full_access</code>)</strong> לבין <strong>מצב בטוח (<code>safe</code>)</strong> הדורש אישור מפורש לפני כל פעולה משנה מצב, וכן לקבוע הרשאות פרטניות לכל כלי ולעצור בכל רגע.</li>
+            <li>הסוכן פועל על בסיס ההנחיות והטריגרים שלך ובאחריותך; מומלץ להשתמש במצב בטוח בעבודה עם קבצים רגישים או פעולות בלתי הפיכות.</li>
+          </ul>
+
+          <h3>5. ביטול הסכמה והסרת התוכנה</h3>
+          <p>ניתן לעבור למצב בטוח, לנתק חשבונות/ענן או להסיר את התוכנה בכל עת. בעת ההסרה תישאל במפורש האם לשמור את הנתונים האישיים או למחוק את התיקייה לצמיתות.</p>
+        </div>
+        <div class="policy-modal-footer">
+          <button type="button" class="btn-secondary" onclick="closePolicyModal()">סגור</button>
+          <button type="button" class="btn-primary" onclick="acceptPolicyAndClose()">אישור והמשך</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let installStarted = false;
+    let installFinished = false;
+    let policyAccepted = false;
+
+    function syncPolicyUI() {
+      const row = document.getElementById("policy-consent-row");
+      const nextBtn = document.getElementById("btn-next");
+      if (row) {
+        row.classList.toggle("checked", policyAccepted);
+        row.setAttribute("aria-checked", policyAccepted ? "true" : "false");
+      }
+      if (nextBtn) {
+        nextBtn.disabled = !policyAccepted || installStarted;
+        nextBtn.title = policyAccepted ? "" : "יש לאשר תחילה את מדיניות השימוש והפרטיות";
+      }
+    }
+
+    function togglePolicyConsent() {
+      if (installStarted) return;
+      policyAccepted = !policyAccepted;
+      syncPolicyUI();
+    }
+
+    function openPolicyModal(ev) {
+      if (ev && ev.stopPropagation) ev.stopPropagation();
+      const backdrop = document.getElementById("policy-modal-backdrop");
+      if (backdrop) backdrop.classList.add("open");
+    }
+
+    function closePolicyModal() {
+      const backdrop = document.getElementById("policy-modal-backdrop");
+      if (backdrop) backdrop.classList.remove("open");
+    }
+
+    function acceptPolicyAndClose() {
+      policyAccepted = true;
+      syncPolicyUI();
+      closePolicyModal();
+    }
+
+    document.getElementById("policy-consent-row").addEventListener("keydown", function (e) {
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        togglePolicyConsent();
+      }
+    });
+
+    function sendMsg(obj) {
+      try {
+        if (window.chrome && window.chrome.webview) {
+          window.chrome.webview.postMessage(JSON.stringify(obj));
+        }
+      } catch (e) {}
+    }
+
+    document.getElementById("win-chrome").addEventListener("mousedown", function (e) {
+      if (e.button !== 0) return;
+      if (e.target && e.target.closest && e.target.closest(".win-controls")) return;
+      sendMsg({ type: "drag" });
+    });
+
+    function toggleSwitch(row) {
+      if (installStarted) return;
+      const sw = row.querySelector(".switch");
+      if (sw) sw.classList.toggle("on");
+    }
+
+    function requestCancel() {
+      if (installFinished) return;
+      sendMsg({ type: "cancel" });
+    }
+
+    function setStepper(activeStep) {
+      document.querySelectorAll(".step-item").forEach(function (p) {
+        const s = Number(p.dataset.step);
+        const numEl = p.querySelector(".step-num");
+        p.classList.remove("active", "done");
+        if (s < activeStep) {
+          p.classList.add("done");
+          numEl.textContent = "✓";
+        } else if (s === activeStep) {
+          p.classList.add("active");
+          numEl.textContent = s + ".";
+        } else {
+          numEl.textContent = s + ".";
+        }
+      });
+    }
+
+    function startInstall() {
+      if (installStarted || !policyAccepted) return;
+      installStarted = true;
+
+      const getTask = function (name) {
+        const row = document.querySelector('.task-row[data-task="' + name + '"] .switch');
+        return !!(row && row.classList.contains("on"));
+      };
+
+      const desktopicon = getTask("desktopicon");
+      const autostart = getTask("autostart");
+      const minimizetray = getTask("minimizetray");
+
+      document.getElementById("view-step-1").classList.remove("active");
+      document.getElementById("view-step-2").classList.add("active");
+      setStepper(2);
+      document.getElementById("hdr-title").textContent = "מתקין את Gemini Control";
+      document.getElementById("hdr-sub").textContent = "שלב 2 מתוך 4 — התקנת הקבצים במחשב, נמשיך מיד לחיבור גוגל...";
+      document.getElementById("btn-next").style.display = "none";
+      document.getElementById("btn-cancel").disabled = false;
+
+      sendMsg({
+        type: "start_install",
+        desktopicon: desktopicon,
+        autostart: autostart,
+        minimizetray: minimizetray
+      });
+    }
+
+    window.__gcSetInstallProgress = function (pct, filePath, finished) {
+      const p = Math.max(0, Math.min(100, Number(pct) || 0));
+      document.getElementById("inst-fill").style.width = p + "%";
+      document.getElementById("inst-pct").textContent = p + "%";
+
+      const phaseEl = document.getElementById("inst-phase");
+      const p1 = document.getElementById("sub-p1");
+      const p2 = document.getElementById("sub-p2");
+      const p3 = document.getElementById("sub-p3");
+
+      if (finished || p >= 100) {
+        installFinished = true;
+        phaseEl.textContent = "ההתקנה הושלמה!";
+        p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
+        p2.className = "subphase-item done"; p2.textContent = "✓ מנוע השליטה במחשב הותקן";
+        p3.className = "subphase-item done"; p3.textContent = "✓ ההתקנה הושלמה — ממשיך אוטומטית...";
+        document.getElementById("btn-cancel").disabled = true;
+        document.getElementById("btn-win-close").disabled = true;
+      } else if (p >= 75) {
+        phaseEl.textContent = "מסיים הגדרות ומעביר לחיבור גוגל...";
+        p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
+        p2.className = "subphase-item done"; p2.textContent = "✓ מנוע השליטה במחשב הותקן";
+        p3.className = "subphase-item active"; p3.textContent = "● מכין קיצורי דרך ומעבר חלק לחיבור גוגל";
+      } else if (p >= 35) {
+        phaseEl.textContent = "מתקין את מנוע השליטה במחשב...";
+        p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
+        p2.className = "subphase-item active"; p2.textContent = "● מתקין ומגדיר את דרייבר השליטה במחשב";
+        p3.className = "subphase-item"; p3.textContent = "○ מכין קיצורי דרך ומעבר חלק לחיבור גוגל";
+      } else {
+        phaseEl.textContent = "פורס ומכין את קבצי המערכת...";
+        p1.className = "subphase-item active"; p1.textContent = "● מעתיק רכיבי ליבה וממשק עבודה";
+        p2.className = "subphase-item"; p2.textContent = "○ מתקין ומגדיר את דרייבר השליטה במחשב";
+        p3.className = "subphase-item"; p3.textContent = "○ מכין קיצורי דרך ומעבר חלק לחיבור גוגל";
+      }
+
+      if (filePath && String(filePath).trim()) {
+        document.getElementById("tech-file-line").textContent = String(filePath).trim();
+      }
+    };
+  </script>
+</body>
+</html>
