@@ -4,13 +4,17 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2.0.1)"
+        description: "Release tag (e.g. v2.0.2)"
         required: true
-        default: "v2.0.1"
+        default: "v2.0.2"
       title:
         description: "Release title"
         required: true
-        default: "Gemini Control v2.0.1"
+        default: "Gemini Control v2.0.2"
+      publish_release:
+        description: "Publish GitHub release now (true/false)"
+        required: true
+        default: "true"
   push:
     tags:
       - "v*"
@@ -61,14 +65,15 @@ jobs:
           name: Setup_GeminiControl
           path: dist_installer/Setup_GeminiControl.exe
 
-      - name: Create NEW Release (preserves v2.0.0 download count!)
+      - name: Create NEW Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.publish_release == 'true' }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
           $title = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.title }}" } else { "Gemini Control $tag" }
-          $notes = "תיקון שליפת עוגיות WebView2 (has_auth_cookies=false / needs_auth) ב-cloud_relay.py וב-desktop.py."
+          $notes = "תיקון מלא לאימות וסגירה אוטומטית של חלון חיבור גוגל (ניסיון חוזר במקרה של 502/טעינה), ודילוג על האשף בעדכון גרסה."
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
             Write-Host "Release $tag already exists - skipping asset overwrite to preserve download count."
