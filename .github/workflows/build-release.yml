@@ -15,6 +15,10 @@ on:
         description: "Publish GitHub release now (true/false)"
         required: true
         default: "true"
+      replace_asset:
+        description: "Replace existing tag asset via --clobber (true/false)"
+        required: true
+        default: "false"
   push:
     tags:
       - "v*"
@@ -55,6 +59,13 @@ jobs:
         shell: pwsh
         run: choco install innosetup --no-progress -y
 
+      - name: Ensure UTF-8 BOM on installer.iss
+        shell: pwsh
+        run: |
+          $p = "installer.iss"
+          $txt = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+          [System.IO.File]::WriteAllText($p, $txt, (New-Object System.Text.UTF8Encoding($true)))
+
       - name: Build Setup_GeminiControl.exe
         shell: cmd
         run: build_setup.bat --no-pause
@@ -76,7 +87,11 @@ jobs:
           $notes = "תיקון מלא לאימות וסגירה אוטומטית של חלון חיבור גוגל (ניסיון חוזר במקרה של 502/טעינה), ודילוג על האשף בעדכון גרסה."
           gh release view $tag 2>$null | Out-Null
           if ($LASTEXITCODE -eq 0) {
-            Write-Host "Release $tag already exists - skipping asset overwrite to preserve download count."
+            if ("${{ inputs.replace_asset }}" -eq "true") {
+              gh release upload $tag "dist_installer/Setup_GeminiControl.exe" --clobber
+            } else {
+              Write-Host "Release $tag already exists - skipping asset overwrite to preserve download count."
+            }
           } else {
             gh release create $tag "dist_installer/Setup_GeminiControl.exe" --title "$title" --notes "$notes" --latest
           }
