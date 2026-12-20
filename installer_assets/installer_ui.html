@@ -652,6 +652,7 @@
   <script>
     let installStarted = false;
     let installFinished = false;
+    let isUpdateMode = false;
     let policyAccepted = false;
 
     function syncPolicyUI() {
@@ -739,6 +740,27 @@
       });
     }
 
+    window.__gcEnterUpdateMode = function () {
+      isUpdateMode = true;
+      installStarted = true;
+      const v1 = document.getElementById("view-step-1");
+      const v2 = document.getElementById("view-step-2");
+      if (v1) v1.classList.remove("active");
+      if (v2) v2.classList.add("active");
+      const st = document.getElementById("stepper");
+      if (st) st.style.display = "none";
+      const bn = document.getElementById("btn-next");
+      if (bn) bn.style.display = "none";
+      const bc = document.getElementById("btn-cancel");
+      if (bc) bc.style.display = "none";
+      const ht = document.getElementById("hdr-title");
+      if (ht) ht.textContent = "מעדכן את Gemini Control";
+      const hs = document.getElementById("hdr-sub");
+      if (hs) hs.textContent = "מתקין את הגרסה החדשה — התוכנה תיפתח מיד אוטומטית...";
+      const p3 = document.getElementById("sub-p3");
+      if (p3) p3.textContent = "○ שומר את ההגדרות ופותח את התוכנה אוטומטית";
+    };
+
     function startInstall() {
       if (installStarted || !policyAccepted) return;
       installStarted = true;
@@ -768,6 +790,10 @@
       });
     }
 
+    if (String(window.location.search || "").indexOf("update=1") >= 0) {
+      window.__gcEnterUpdateMode();
+    }
+
     window.__gcSetInstallProgress = function (pct, filePath, finished) {
       const p = Math.max(0, Math.min(100, Number(pct) || 0));
       document.getElementById("inst-fill").style.width = p + "%";
@@ -783,14 +809,14 @@
         phaseEl.textContent = "ההתקנה הושלמה!";
         p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
         p2.className = "subphase-item done"; p2.textContent = "✓ מנוע השליטה במחשב הותקן";
-        p3.className = "subphase-item done"; p3.textContent = "✓ ההתקנה הושלמה — ממשיך אוטומטית...";
+        p3.className = "subphase-item done"; p3.textContent = isUpdateMode ? "✓ העדכון הושלם — פותח את התוכנה..." : "✓ ההתקנה הושלמה — ממשיך אוטומטית...";
         document.getElementById("btn-cancel").disabled = true;
         document.getElementById("btn-win-close").disabled = true;
       } else if (p >= 75) {
-        phaseEl.textContent = "מסיים הגדרות ומעביר לחיבור גוגל...";
+        phaseEl.textContent = isUpdateMode ? "מסיים עדכון ופותח את התוכנה..." : "מסיים הגדרות ומעביר לחיבור גוגל...";
         p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
         p2.className = "subphase-item done"; p2.textContent = "✓ מנוע השליטה במחשב הותקן";
-        p3.className = "subphase-item active"; p3.textContent = "● מכין קיצורי דרך ומעבר חלק לחיבור גוגל";
+        p3.className = "subphase-item active"; p3.textContent = isUpdateMode ? "● שומר את ההגדרות ופותח את התוכנה אוטומטית" : "● מכין קיצורי דרך ומעבר חלק לחיבור גוגל";
       } else if (p >= 35) {
         phaseEl.textContent = "מתקין את מנוע השליטה במחשב...";
         p1.className = "subphase-item done"; p1.textContent = "✓ הועתקו רכיבי הליבה וממשק העבודה";
