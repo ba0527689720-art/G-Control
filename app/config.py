@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 APP_NAME = "Gemini Control"
 UPDATE_URL = "https://api.github.com/repos/ba0527689720-art/G-Control/releases/latest"
 
