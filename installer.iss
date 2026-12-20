@@ -398,7 +398,7 @@ begin
     WizardForm.Height := 0;
     WizardForm.Left := -32000;
     WizardForm.Top := -32000;
-    if WizardForm.TasksList.Items.Count >= 3 then
+    if (not IsGcUpdateMode()) and (WizardForm.TasksList.Items.Count >= 3) then
     begin
       WizardForm.TasksList.Checked[0] := GcTaskDesktop;
       WizardForm.TasksList.Checked[1] := GcTaskAutoStart;
@@ -623,12 +623,16 @@ begin
   begin
     if CurPageID = wpSelectTasks then
     begin
-      if WizardForm.TasksList.Items.Count >= 3 then
+      if (not IsGcUpdateMode()) and (WizardForm.TasksList.Items.Count >= 3) then
       begin
         WizardForm.TasksList.Checked[0] := GcTaskDesktop;
         WizardForm.TasksList.Checked[1] := GcTaskAutoStart;
         WizardForm.TasksList.Checked[2] := GcTaskTray;
       end;
+      PostMessageW(WizardForm.NextButton.Handle, $00F5, 0, 0);
+    end
+    else if (CurPageID = wpReady) or (CurPageID = wpWelcome) or (CurPageID = wpSelectDir) or (CurPageID = wpSelectProgramGroup) or (CurPageID = wpPreparing) then
+    begin
       PostMessageW(WizardForm.NextButton.Handle, $00F5, 0, 0);
     end;
     Exit;
@@ -641,6 +645,16 @@ begin
     if GcTitleLabel <> nil then GcTitleLabel.Caption := 'ברוכים הבאים ל-Gemini Control';
     if GcSubLabel <> nil then GcSubLabel.Caption := 'שלב 1 מתוך 4 — בחר את העדפות ההתקנה וההפעלה במחשב';
     WizardForm.NextButton.Caption := 'המשך והתקן';
+  end
+  else if CurPageID = wpReady then
+  begin
+    if IsGcUpdateMode() then
+    begin
+      UpdateGcStepBar(2);
+      if GcTitleLabel <> nil then GcTitleLabel.Caption := 'מעדכן את Gemini Control';
+      if GcSubLabel <> nil then GcSubLabel.Caption := 'מתקין את הגרסה החדשה...';
+      PostMessageW(WizardForm.NextButton.Handle, $00F5, 0, 0);
+    end;
   end
   else if CurPageID = wpInstalling then
   begin
