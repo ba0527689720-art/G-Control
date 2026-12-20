@@ -7,7 +7,7 @@ set "NO_PAUSE=0"
 if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
 
 echo ====================================================================
-echo   Gemini Control v2.0.1 - One-Click Clean Build ^& Installer
+echo   Gemini Control v2.0.2 - One-Click Clean Build ^& Installer
 echo   - Cleans previous build/installer artifacts automatically
 echo   - Bundles cua-driver engine + UI + dependencies
 echo   - Never includes cookies, Google accounts, or personal settings
