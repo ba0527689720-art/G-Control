@@ -1,8 +1,8 @@
-; Inno Setup 6 Script for Gemini Control v2.0.1
+; Inno Setup 6 Script for Gemini Control v2.0.2
 ; Builds Setup_GeminiControl.exe with WebView2 wizard UI (Steps 1-2) and seamless handoff to Steps 3-4.
 
 #define MyAppName "Gemini Control"
-#define MyAppVersion "2.0.1"
+#define MyAppVersion "2.0.2"
 #define MyAppPublisher "Gemini Control"
 #define MyAppURL "https://github.com/ba0527689720-art/G-Control"
 #define MyAppExeName "GeminiControl.exe"
@@ -75,7 +75,7 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Paramete
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--port 9988"; IconFilename: "{app}\{#MyAppExeName}"; IconIndex: 0; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GeminiControl"; ValueData: """{app}\{#MyAppExeName}"" --port 9988"; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "GeminiControl"; ValueData: """{app}\{#MyAppExeName}"" --port 9988"; Flags: uninsdeletevalue; Tasks: autostart; Check: not IsGcUpdateMode
 
 [Code]
 var
@@ -179,6 +179,42 @@ begin
   end;
 end;
 
+function IsGcUpdateMode(): Boolean;
+var
+  CmdTail: string;
+  CfgPath: string;
+  CfgAnsi: AnsiString;
+  CfgText: string;
+begin
+  Result := False;
+  CmdTail := UpperCase(GetCmdTail());
+  if (Pos('/GCUPDATE', CmdTail) > 0) or (Pos('/UPDATE', CmdTail) > 0) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  CfgPath := ExpandConstant('{localappdata}\GeminiControl\config.json');
+  if FileExists(CfgPath) then
+  begin
+    if LoadStringFromFile(CfgPath, CfgAnsi) then
+    begin
+      CfgText := LowerCase(String(CfgAnsi));
+      if (Pos('"onboarding_completed": true', CfgText) > 0) or (Pos('"onboarding_completed":true', CfgText) > 0) then
+      begin
+        Result := True;
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if IsGcUpdateMode() and (PageID = wpSelectTasks) then
+    Result := True;
+end;
+
 function InitializeSetup(): Boolean;
 var
   ErrCode: Integer;
@@ -213,7 +249,7 @@ begin
     Exit;
   end;
 
-  if not WizardSilent() then
+  if (not WizardSilent()) and (not IsGcUpdateMode()) then
   begin
     GcIpcDir := ExpandConstant('{tmp}');
     ExtractTemporaryFile('SetupWizardUI.exe');
@@ -657,15 +693,18 @@ begin
       TraySel := WizardIsTaskSelected('minimizetray');
     end;
 
-    if not AutoStartSel then
-      RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GeminiControl');
+    if not IsGcUpdateMode() then
+    begin
+      if not AutoStartSel then
+        RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'GeminiControl');
 
-    PrefsPath := DataDir + '\installer_prefs.json';
-    JsonText := '{' + #13#10 +
-      '  "auto_start_windows": ' + BoolToJson(AutoStartSel) + ',' + #13#10 +
-      '  "minimize_to_tray": ' + BoolToJson(TraySel) + #13#10 +
-      '}';
-    SaveStringToFile(PrefsPath, JsonText, False);
+      PrefsPath := DataDir + '\installer_prefs.json';
+      JsonText := '{' + #13#10 +
+        '  "auto_start_windows": ' + BoolToJson(AutoStartSel) + ',' + #13#10 +
+        '  "minimize_to_tray": ' + BoolToJson(TraySel) + #13#10 +
+        '}';
+      SaveStringToFile(PrefsPath, JsonText, False);
+    end;
 
     if GcUseWebUI then
     begin
@@ -682,10 +721,14 @@ begin
       WinH := WizardForm.Height;
     end;
 
-    if not WizardSilent() then
+    if (not WizardSilent()) or IsGcUpdateMode() then
     begin
       ExePath := ExpandConstant('{app}\{#MyAppExeName}');
-      if (WinX >= 0) and (WinY >= 0) then
+      if IsGcUpdateMode() then
+      begin
+        LaunchParams := '--port 9988 --from-installer';
+      end
+      else if (WinX >= 0) and (WinY >= 0) then
       begin
         LaunchParams :=
           '--port 9988 --from-installer --onboarding-step=3' +
