@@ -1,8 +1,8 @@
-﻿; Inno Setup 6 Script for Gemini Control v2.0.0
+; Inno Setup 6 Script for Gemini Control v2.0.1
 ; Builds Setup_GeminiControl.exe with WebView2 wizard UI (Steps 1-2) and seamless handoff to Steps 3-4.
 
 #define MyAppName "Gemini Control"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.0.1"
 #define MyAppPublisher "Gemini Control"
 #define MyAppURL "https://github.com/ba0527689720-art/G-Control"
 #define MyAppExeName "GeminiControl.exe"
