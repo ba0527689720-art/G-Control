@@ -840,10 +840,10 @@
                 <div class="setting-row">
                   <div>
                     <div class="setting-title">גרסה ועדכוני תוכנה</div>
-                    <div class="setting-desc" id="app-update-status-desc">גרסה נוכחית: v2.0.0 • בדיקת עדכונים מול GitHub Releases</div>
+                    <div class="setting-desc" id="app-update-status-desc">גרסה נוכחית: v2.0.1 • בדיקת עדכונים מול GitHub Releases</div>
                   </div>
                   <div style="display:flex; gap:8px; align-items:center;">
-                    <span class="tag-pill" id="app-version-pill">v2.0.0</span>
+                    <span class="tag-pill" id="app-version-pill">v2.0.1</span>
                     <button type="button" class="btn-surface" id="btn-check-updates" style="white-space:nowrap;">בדוק עדכונים</button>
                   </div>
                 </div>
@@ -1431,7 +1431,7 @@
         <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
           <span style="font-size:12.5px; color:var(--text-secondary);">מעבר גרסה:</span>
           <div style="display:flex; align-items:center; gap:6px; direction:ltr;">
-            <span class="tag-pill" id="upd-curr-ver">v2.0.0</span>
+            <span class="tag-pill" id="upd-curr-ver">v2.0.1</span>
             <span style="color:var(--text-muted);">→</span>
             <span class="tag-pill" id="upd-new-ver" style="background:rgba(26,115,232,0.14); color:#1a73e8;">v2.0.1</span>
           </div>
@@ -1539,7 +1539,7 @@
       onboardingTempHiddenForLogin: false,
       onboardingExtraLoginWatchAccId: "",
       onboardingSawLoginUrl: false,
-      appVersion: "2.0.0",
+      appVersion: "2.0.1",
       updateModalOpen: false,
       updateInfo: null,
       updatePollTimer: null,
@@ -4239,7 +4239,7 @@
       if (!info) return;
       state.updateInfo = info;
       state.updateModalOpen = true;
-      const cur = info.current_version || state.appVersion || "2.0.0";
+      const cur = info.current_version || state.appVersion || "2.0.1";
       const lat = info.latest_version || cur;
       if ($("upd-curr-ver")) $("upd-curr-ver").textContent = "v" + cur;
       if ($("upd-new-ver")) $("upd-new-ver").textContent = "v" + lat;
