@@ -29,6 +29,7 @@ namespace GeminiControlSetupUI
 
         private readonly string _ipcDir;
         private readonly string _userDataDir;
+        private readonly bool _updateMode;
         private WebView2 _web;
         private Timer _pollTimer;
         private Timer _closeTimer;
@@ -40,12 +41,13 @@ namespace GeminiControlSetupUI
         private string _lastFile = "";
         private float _dpiScale = 1.0f;
 
-        public WizardForm(string ipcDir)
+        public WizardForm(string ipcDir, bool updateMode)
         {
             _ipcDir = ipcDir;
+            _updateMode = updateMode;
             _userDataDir = Path.Combine(Path.GetTempPath(), "gc_setup_wv2_" + Process.GetCurrentProcess().Id);
 
-            Text = "התקנת Gemini Control";
+            Text = updateMode ? "עדכון Gemini Control" : "התקנת Gemini Control";
             ShowInTaskbar = true;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -143,12 +145,16 @@ namespace GeminiControlSetupUI
                     if (!_readyWritten)
                     {
                         _readyWritten = true;
+                        if (_updateMode)
+                        {
+                            try { _web.CoreWebView2.ExecuteScriptAsync("window.__gcEnterUpdateMode && window.__gcEnterUpdateMode();"); } catch { }
+                        }
                         WriteFlag("ready.flag");
                     }
                 };
 
                 string htmlPath = Path.Combine(_ipcDir, "installer_ui.html");
-                _web.CoreWebView2.Navigate(new Uri(htmlPath).AbsoluteUri);
+                _web.CoreWebView2.Navigate(new Uri(htmlPath).AbsoluteUri + (_updateMode ? "?update=1" : ""));
 
                 _pollTimer = new Timer();
                 _pollTimer.Interval = 70;
@@ -351,11 +357,16 @@ namespace GeminiControlSetupUI
             Application.SetCompatibleTextRenderingDefault(false);
 
             string ipcDir = AppDomain.CurrentDomain.BaseDirectory;
+            bool updateMode = false;
             foreach (string a in args)
             {
                 if (a.StartsWith("--ipc=", StringComparison.OrdinalIgnoreCase))
                 {
                     ipcDir = a.Substring(6).Trim('"');
+                }
+                else if (string.Equals(a, "--update", StringComparison.OrdinalIgnoreCase))
+                {
+                    updateMode = true;
                 }
             }
 
@@ -373,7 +384,7 @@ namespace GeminiControlSetupUI
                 try { File.WriteAllText(Path.Combine(ipcDir, "error.flag"), Convert.ToString(ueArgs.ExceptionObject), new UTF8Encoding(false)); } catch { }
             };
 
-            Application.Run(new WizardForm(ipcDir));
+            Application.Run(new WizardForm(ipcDir, updateMode));
             return Environment.ExitCode;
         }
     }
