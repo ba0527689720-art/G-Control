@@ -308,9 +308,7 @@ def _safe_win_get_cookies(
             if not getattr(native, "InvokeRequired", False):
                 return []
             from System import Action  # type: ignore
-            from System.Collections.Generic import List  # type: ignore
             from System.Threading.Tasks import Task, TaskScheduler  # type: ignore
-            from Microsoft.Web.WebView2.Core import CoreWebView2Cookie  # type: ignore
 
             done_ev = threading.Event()
             holder: dict[str, list[dict[str, str]]] = {"cookies": []}
@@ -349,7 +347,19 @@ def _safe_win_get_cookies(
 
                     def _on_cookies(t: Any) -> None:
                         try:
-                            raw_list = list(t.Result) if (t is not None and getattr(t, "Result", None) is not None) else []
+                            exc_t = getattr(t, "Exception", None)
+                            if exc_t is not None:
+                                done_ev.set()
+                                return
+                            res = getattr(t, "Result", None)
+                            if res is None:
+                                try:
+                                    prop = t.GetType().GetProperty("Result")
+                                    if prop is not None:
+                                        res = prop.GetValue(t, None)
+                                except Exception:
+                                    pass
+                            raw_list = list(res) if res is not None else []
                             if getattr(native, "IsDisposed", False):
                                 done_ev.set()
                                 return
@@ -361,7 +371,7 @@ def _safe_win_get_cookies(
                             done_ev.set()
 
                     task = cm.GetCookiesAsync(target)
-                    cb = Action[Task[List[CoreWebView2Cookie]]](_on_cookies)
+                    cb = Action[Task](_on_cookies)
                     if ui_sched is not None:
                         task.ContinueWith(cb, ui_sched)
                     else:
@@ -1245,9 +1255,7 @@ class WindowApi:
         holder: dict[str, str] = {"header": ""}
         try:
             from System import Action  # type: ignore
-            from System.Collections.Generic import List  # type: ignore
             from System.Threading.Tasks import Task, TaskScheduler  # type: ignore
-            from Microsoft.Web.WebView2.Core import CoreWebView2Cookie  # type: ignore
 
             def _start_get() -> None:
                 try:
@@ -1277,7 +1285,19 @@ class WindowApi:
 
                     def _on_cookies(t: Any) -> None:
                         try:
-                            raw_list = list(t.Result) if (t is not None and getattr(t, "Result", None) is not None) else []
+                            exc_t = getattr(t, "Exception", None)
+                            if exc_t is not None:
+                                done_ev.set()
+                                return
+                            res = getattr(t, "Result", None)
+                            if res is None:
+                                try:
+                                    prop = t.GetType().GetProperty("Result")
+                                    if prop is not None:
+                                        res = prop.GetValue(t, None)
+                                except Exception:
+                                    pass
+                            raw_list = list(res) if res is not None else []
                             if getattr(main_native, "InvokeRequired", False):
                                 main_native.BeginInvoke(Action(lambda: _parse_on_ui(raw_list)))
                             else:
@@ -1286,7 +1306,7 @@ class WindowApi:
                             done_ev.set()
 
                     task = cm.GetCookiesAsync(query_url)
-                    cb = Action[Task[List[CoreWebView2Cookie]]](_on_cookies)
+                    cb = Action[Task](_on_cookies)
                     if ui_sched is not None:
                         task.ContinueWith(cb, ui_sched)
                     else:
