@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 import urllib.parse
@@ -256,15 +257,41 @@ def _safe_destroy_window(window: Any) -> None:
             if native is not None and not getattr(native, "IsDisposed", False):
                 from System import Action  # type: ignore
 
+                def _close_ui() -> None:
+                    try:
+                        if not getattr(native, "IsDisposed", False):
+                            native.Close()
+                    except Exception:
+                        pass
+
                 if getattr(native, "InvokeRequired", False):
-                    native.BeginInvoke(Action(lambda: native.Close() if not getattr(native, "IsDisposed", False) else None))
+                    native.BeginInvoke(Action(_close_ui))
                 else:
-                    native.Close()
+                    _close_ui()
+                time.sleep(0.15)
+                if not getattr(native, "IsDisposed", False):
+                    try:
+                        window.destroy()
+                    except Exception:
+                        pass
                 return
         except Exception:
             pass
     try:
         window.destroy()
+    except Exception:
+        pass
+
+
+def _auth_dbg(msg: str) -> None:
+    try:
+        log_dir = Path(os.environ.get("LOCALAPPDATA", "")) / "GeminiControl" / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "cloud_auth_debug.log"
+        if log_file.exists() and log_file.stat().st_size > 262144:
+            log_file.write_text("", encoding="utf-8")
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}\n")
     except Exception:
         pass
 
@@ -278,18 +305,28 @@ def _safe_get_webview_cookies(
 ) -> Any:
     if window is None or (closed_ev is not None and closed_ev.is_set()):
         return None
-    if sys.platform == "win32":
+    if sys.platform != "win32":
         try:
-            native = getattr(window, "native", None)
-            if native is None or getattr(native, "IsDisposed", False):
-                return None
-            if not getattr(native, "InvokeRequired", False):
-                return None
-            from System import Action  # type: ignore
-            from System.Threading.Tasks import Task, TaskScheduler  # type: ignore
+            return window.get_cookies()
+        except Exception:
+            return None
+    try:
+        native = getattr(window, "native", None)
+        if native is None or getattr(native, "IsDisposed", False):
+            _auth_dbg("wv2_skip_disposed")
+            return None
+        if not getattr(native, "InvokeRequired", False):
+            _auth_dbg(f"wv2_skip_no_invoke handle={getattr(native, 'IsHandleCreated', None)}")
+            return None
+        from System import Action  # type: ignore
+        from System.Threading.Tasks import Task, TaskScheduler  # type: ignore
 
+        target = str(query_url or "").strip()
+        host = (urllib.parse.urlparse(target).hostname or "").lower()
+
+        def _query_cm(uri_arg: str) -> list[dict[str, str]]:
             done_ev = threading.Event()
-            holder: dict[str, Any] = {"cookies": []}
+            holder: dict[str, Any] = {"cookies": [], "err": ""}
 
             def _start_get() -> None:
                 try:
@@ -301,17 +338,15 @@ def _safe_get_webview_cookies(
                     core = getattr(wv, "CoreWebView2", None) if wv is not None else None
                     cm = getattr(core, "CookieManager", None) if core is not None else None
                     if cm is None:
+                        holder["err"] = "cm_none"
                         done_ev.set()
                         return
-                    target = query_url or str(getattr(browser, "url", "") or "")
                     try:
                         ui_sched = TaskScheduler.FromCurrentSynchronizationContext()
                     except Exception:
                         ui_sched = None
 
-                    host = (urllib.parse.urlparse(target).hostname or "").lower()
-
-                    def _parse_on_ui(raw_list: list[Any], uri_arg: str) -> None:
+                    def _parse_on_ui(raw_list: list[Any]) -> None:
                         try:
                             out: list[dict[str, str]] = []
                             for c in raw_list:
@@ -323,15 +358,16 @@ def _safe_get_webview_cookies(
                                 if n:
                                     out.append({"name": n, "value": v})
                             holder["cookies"] = out
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            holder["err"] = f"parse:{exc}"
                         finally:
                             done_ev.set()
 
-                    def _on_cookies(t: Any, uri_arg: str) -> None:
+                    def _on_cookies(t: Any) -> None:
                         try:
                             exc_t = getattr(t, "Exception", None)
                             if exc_t is not None:
+                                holder["err"] = f"task_exc:{exc_t}"
                                 done_ev.set()
                                 return
                             res = getattr(t, "Result", None)
@@ -340,43 +376,52 @@ def _safe_get_webview_cookies(
                                     prop = t.GetType().GetProperty("Result")
                                     if prop is not None:
                                         res = prop.GetValue(t, None)
-                                except Exception:
-                                    pass
+                                except Exception as exc_r:
+                                    holder["err"] = f"reflect:{exc_r}"
                             raw_list = list(res) if res is not None else []
                             if getattr(native, "IsDisposed", False):
                                 done_ev.set()
                                 return
                             if getattr(native, "InvokeRequired", False):
-                                native.BeginInvoke(Action(lambda: _parse_on_ui(raw_list, uri_arg)))
+                                native.BeginInvoke(Action(lambda: _parse_on_ui(raw_list)))
                             else:
-                                _parse_on_ui(raw_list, uri_arg)
-                        except Exception:
+                                _parse_on_ui(raw_list)
+                        except Exception as exc:
+                            holder["err"] = f"on_cookies:{exc}"
                             done_ev.set()
 
-                    task = cm.GetCookiesAsync(target)
-                    cb = Action[Task](lambda t: _on_cookies(t, target))
+                    task = cm.GetCookiesAsync(uri_arg)
+                    cb = Action[Task](_on_cookies)
                     if ui_sched is not None:
                         task.ContinueWith(cb, ui_sched)
                     else:
                         task.ContinueWith(cb)
-                except Exception:
+                except Exception as exc:
+                    holder["err"] = f"start_get:{exc}"
                     done_ev.set()
 
             native.BeginInvoke(Action(_start_get))
             end_ts = time.time() + max(0.2, timeout)
             while not done_ev.is_set():
                 if closed_ev is not None and closed_ev.is_set():
-                    return None
+                    return []
                 rem = end_ts - time.time()
                 if rem <= 0:
+                    holder["err"] = holder["err"] or "timeout"
                     break
                 done_ev.wait(timeout=min(0.15, rem))
+            if holder["err"]:
+                _auth_dbg(f"wv2_err uri={uri_arg!r} err={holder['err']}")
+            else:
+                _auth_dbg(f"wv2_ok uri={uri_arg!r} count={len(holder['cookies'])}")
             return holder["cookies"]
-        except Exception:
-            pass
-    try:
-        return window.get_cookies()
-    except Exception:
+
+        res = _query_cm(target)
+        if not res and target:
+            res = _query_cm("")
+        return res
+    except Exception as exc:
+        _auth_dbg(f"wv2_outer={exc}")
         return None
 
 
@@ -392,19 +437,26 @@ def watch_webview_auth(
     norm = normalize_server_url(origin)
     deadline = time.time() + timeout_sec
     last_cookie_sig = ""
+    last_probe_ts = 0.0
+    last_logged_url = ""
     closed_ev = _attach_window_closed_event(window)
+    _auth_dbg(f"watch_start origin={norm}")
 
     while time.time() < deadline:
         if closed_ev.wait(timeout=0.45):
+            _auth_dbg("watch_closed_ev")
             return
         try:
-            current_url = str(window.get_current_url() or "")
-        except Exception:
-            # Window was closed by user
+            current_url = str(window.get_current_url() or "").strip()
+        except Exception as exc:
+            _auth_dbg(f"get_current_url_exc={exc}")
             return
 
         lower = current_url.lower()
-        if not current_url.startswith(norm):
+        if current_url != last_logged_url:
+            last_logged_url = current_url
+            _auth_dbg(f"url={current_url[:160]}")
+        if not lower.startswith(norm.lower()):
             continue
         if "__cookie_check" in lower or "auth-bridge" in lower or "accounts.google" in lower:
             continue
@@ -416,17 +468,22 @@ def watch_webview_auth(
             return
 
         cookie_header = extract_cookie_header_from_webview(cookies_raw)
-        if cookie_header and cookie_header != last_cookie_sig:
+        now_ts = time.time()
+        if cookie_header and (cookie_header != last_cookie_sig or (now_ts - last_probe_ts) >= 2.0):
             last_cookie_sig = cookie_header
+            last_probe_ts = now_ts
             probe = probe_server_health(norm, cookie_header)
+            _auth_dbg(f"probe_cookies names={[c.split('=',1)[0] for c in cookie_header.split('; ')]} res={probe}")
             if probe.get("auth_ok"):
                 try:
                     on_success(norm, cookie_header)
                 finally:
                     _safe_destroy_window(window)
                 return
-        elif not cookie_header:
+        elif not cookie_header and (now_ts - last_probe_ts) >= 2.0:
+            last_probe_ts = now_ts
             probe = probe_server_health(norm, "")
+            _auth_dbg(f"probe_empty res={probe}")
             if probe.get("auth_ok"):
                 try:
                     on_success(norm, "")
@@ -434,6 +491,7 @@ def watch_webview_auth(
                     _safe_destroy_window(window)
                 return
 
+    _auth_dbg("watch_timeout")
     if on_timeout:
         on_timeout()
 
