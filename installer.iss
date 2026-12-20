@@ -249,7 +249,7 @@ begin
     Exit;
   end;
 
-  if (not WizardSilent()) and (not IsGcUpdateMode()) then
+  if not WizardSilent() then
   begin
     GcIpcDir := ExpandConstant('{tmp}');
     ExtractTemporaryFile('SetupWizardUI.exe');
@@ -259,7 +259,35 @@ begin
     ExtractTemporaryFile('WebView2Loader.dll');
     ExtractTemporaryFile('robot_icon.ico');
 
-    if Exec(GcIpcDir + '\SetupWizardUI.exe', '--ipc=' + AddQuotes(GcIpcDir), GcIpcDir, SW_SHOWNORMAL, ewNoWait, ErrCode) then
+    if IsGcUpdateMode() then
+    begin
+      Exec('taskkill.exe', '/F /IM GeminiControl.exe', '', SW_HIDE, ewWaitUntilTerminated, ErrCode);
+      if Exec(GcIpcDir + '\SetupWizardUI.exe', '--ipc=' + AddQuotes(GcIpcDir) + ' --update', GcIpcDir, SW_SHOWNORMAL, ewNoWait, ErrCode) then
+      begin
+        WaitTicks := 0;
+        while (WaitTicks < 240) and (not FileExists(GcIpcDir + '\ready.flag')) and (not FileExists(GcIpcDir + '\cancel.flag')) and (not FileExists(GcIpcDir + '\error.flag')) do
+        begin
+          Sleep(50);
+          WaitTicks := WaitTicks + 1;
+        end;
+
+        if FileExists(GcIpcDir + '\cancel.flag') then
+        begin
+          Result := False;
+          Exit;
+        end;
+
+        if FileExists(GcIpcDir + '\ready.flag') and (not FileExists(GcIpcDir + '\error.flag')) then
+        begin
+          GcUseWebUI := True;
+        end
+        else
+        begin
+          Log('SetupWizardUI (--update) fallback to native Inno UI.');
+        end;
+      end;
+    end
+    else if Exec(GcIpcDir + '\SetupWizardUI.exe', '--ipc=' + AddQuotes(GcIpcDir), GcIpcDir, SW_SHOWNORMAL, ewNoWait, ErrCode) then
     begin
       WaitTicks := 0;
       while (WaitTicks < 300) and (not FileExists(GcIpcDir + '\ready.flag')) and (not FileExists(GcIpcDir + '\cancel.flag')) and (not FileExists(GcIpcDir + '\error.flag')) do
