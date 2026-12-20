@@ -300,7 +300,7 @@ class UpdateManager:
                 flags |= getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
                 flags |= getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
                 popen_kw["creationflags"] = flags
-            subprocess.Popen([str(installer_path), "/CLOSEAPPLICATIONS"], **popen_kw)
+            subprocess.Popen([str(installer_path), "/CLOSEAPPLICATIONS", "/GCUPDATE"], **popen_kw)
         except Exception as exc:
             return {"success": False, "error": f"כשל בהפעלת קובץ ההתקנה: {exc}"}
 
