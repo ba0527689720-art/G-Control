@@ -286,9 +286,7 @@ def _safe_get_webview_cookies(
             if not getattr(native, "InvokeRequired", False):
                 return None
             from System import Action  # type: ignore
-            from System.Collections.Generic import List  # type: ignore
             from System.Threading.Tasks import Task, TaskScheduler  # type: ignore
-            from Microsoft.Web.WebView2.Core import CoreWebView2Cookie  # type: ignore
 
             done_ev = threading.Event()
             holder: dict[str, Any] = {"cookies": []}
@@ -311,12 +309,17 @@ def _safe_get_webview_cookies(
                     except Exception:
                         ui_sched = None
 
-                    def _parse_on_ui(raw_list: list[Any]) -> None:
+                    host = (urllib.parse.urlparse(target).hostname or "").lower()
+
+                    def _parse_on_ui(raw_list: list[Any], uri_arg: str) -> None:
                         try:
                             out: list[dict[str, str]] = []
                             for c in raw_list:
                                 n = str(getattr(c, "Name", "") or "")
                                 v = str(getattr(c, "Value", "") or "")
+                                dom = str(getattr(c, "Domain", "") or "").lstrip(".").lower()
+                                if uri_arg == "" and host and dom and not (host == dom or host.endswith("." + dom)):
+                                    continue
                                 if n:
                                     out.append({"name": n, "value": v})
                             holder["cookies"] = out
@@ -325,21 +328,33 @@ def _safe_get_webview_cookies(
                         finally:
                             done_ev.set()
 
-                    def _on_cookies(t: Any) -> None:
+                    def _on_cookies(t: Any, uri_arg: str) -> None:
                         try:
-                            raw_list = list(t.Result) if (t is not None and getattr(t, "Result", None) is not None) else []
+                            exc_t = getattr(t, "Exception", None)
+                            if exc_t is not None:
+                                done_ev.set()
+                                return
+                            res = getattr(t, "Result", None)
+                            if res is None:
+                                try:
+                                    prop = t.GetType().GetProperty("Result")
+                                    if prop is not None:
+                                        res = prop.GetValue(t, None)
+                                except Exception:
+                                    pass
+                            raw_list = list(res) if res is not None else []
                             if getattr(native, "IsDisposed", False):
                                 done_ev.set()
                                 return
                             if getattr(native, "InvokeRequired", False):
-                                native.BeginInvoke(Action(lambda: _parse_on_ui(raw_list)))
+                                native.BeginInvoke(Action(lambda: _parse_on_ui(raw_list, uri_arg)))
                             else:
-                                _parse_on_ui(raw_list)
+                                _parse_on_ui(raw_list, uri_arg)
                         except Exception:
                             done_ev.set()
 
                     task = cm.GetCookiesAsync(target)
-                    cb = Action[Task[List[CoreWebView2Cookie]]](_on_cookies)
+                    cb = Action[Task](lambda t: _on_cookies(t, target))
                     if ui_sched is not None:
                         task.ContinueWith(cb, ui_sched)
                     else:
