@@ -1,6 +1,6 @@
 # Gemini Control
 
-[![Release v2.0.1](https://img.shields.io/github/v/release/ba0527689720-art/G-Control?color=0969da&label=Release&style=for-the-badge)](https://github.com/ba0527689720-art/G-Control/releases/latest)
+[![Release v2.0.2](https://img.shields.io/github/v/release/ba0527689720-art/G-Control?color=0969da&label=Release&style=for-the-badge)](https://github.com/ba0527689720-art/G-Control/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-1f2328?style=for-the-badge)](#quick-start)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776ab?style=for-the-badge)](#quick-start)
 
