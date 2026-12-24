@@ -20,7 +20,24 @@ function Find-RealPython {
             }
         }
     }
-    foreach ($base in @("$env:LOCALAPPDATA\Programs\Python", "C:\Program Files", "C:\Program Files (x86)")) {
+    foreach ($regRoot in @("HKCU:\Software\Python\PythonCore", "HKLM:\Software\Python\PythonCore", "HKLM:\Software\WOW6432Node\Python\PythonCore")) {
+        if (Test-Path $regRoot) {
+            Get-ChildItem -Path $regRoot -ErrorAction SilentlyContinue | Sort-Object PSChildName -Descending | ForEach-Object {
+                $ip = Join-Path $_.PSPath "InstallPath"
+                if (Test-Path $ip) {
+                    try {
+                        $props = Get-ItemProperty -Path $ip -ErrorAction SilentlyContinue
+                        if ($props.ExecutablePath -and (Test-Path $props.ExecutablePath)) { $candidates.Add($props.ExecutablePath) }
+                        elseif ($props."(default)") {
+                            $p = Join-Path $props."(default)" "python.exe"
+                            if (Test-Path $p) { $candidates.Add($p) }
+                        }
+                    } catch {}
+                }
+            }
+        }
+    }
+    foreach ($base in @("$env:LOCALAPPDATA\Programs\Python", "C:\Program Files", "C:\Program Files (x86)", "D:\Programs\Python")) {
         if (Test-Path $base) {
             Get-ChildItem -Path $base -Filter "Python3*" -Directory -ErrorAction SilentlyContinue |
                 Sort-Object Name -Descending | ForEach-Object {
@@ -59,7 +76,7 @@ function Test-VenvWorks {
 function Test-VenvImports {
     if (-not (Test-Path $VenvPy)) { return $false }
     try {
-        & $VenvPy -c "import webview, websockets, pydantic, requests, google.genai, mcp" 2>$null | Out-Null
+        & $VenvPy -c "import webview, websockets, pydantic, requests, google.genai, mcp, truststore" 2>$null | Out-Null
         return ($LASTEXITCODE -eq 0)
     } catch {
         return $false
@@ -89,14 +106,32 @@ foreach ($uDir in @($Root, (Join-Path $VenvDir "Lib\site-packages\pythonnet"), (
 # 1. Ensure Python 3.10+
 $sysPy = Find-RealPython
 if (-not $sysPy) {
-    Write-Host "[setup] Python 3.10+ not found. Installing Python 3.12 via winget..."
-    $winget = Get-Command winget -ErrorAction SilentlyContinue
-    if (-not $winget) {
-        throw "Python 3.10+ and winget were not found. Please install Python 3.12 from python.org."
+    Write-Host "[setup] Python 3.10+ not found. Installing Python 3.12..."
+    $wingetPath = $null
+    $wingetCmd = Get-Command winget -ErrorAction SilentlyContinue
+    if ($wingetCmd -and $wingetCmd.Source -and (Test-Path $wingetCmd.Source)) {
+        $wingetPath = $wingetCmd.Source
+    } elseif ($env:LOCALAPPDATA -and (Test-Path "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe")) {
+        $wingetPath = "$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"
     }
-    & $winget.Source install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements
-    Start-Sleep -Seconds 2
-    $sysPy = Find-RealPython
+    if ($wingetPath) {
+        Write-Host "[setup] Installing Python 3.12 via winget ($wingetPath)..."
+        try {
+            & $wingetPath install -e --id Python.Python.3.12 --accept-source-agreements --accept-package-agreements --silent
+        } catch {}
+        Start-Sleep -Seconds 2
+        $sysPy = Find-RealPython
+    }
+    if (-not $sysPy) {
+        Write-Host "[setup] Downloading official Python 3.12 installer from python.org..."
+        $pyInstaller = Join-Path $env:TEMP "python-3.12.10-amd64.exe"
+        $pyTarget = Join-Path $env:LOCALAPPDATA "Programs\Python\Python312"
+        Invoke-WebRequest -Uri "https://www.python.org/ftp/python/3.12.10/python-3.12.10-amd64.exe" -OutFile $pyInstaller -UseBasicParsing
+        Start-Process -FilePath $pyInstaller -ArgumentList "/quiet InstallAllUsers=0 TargetDir=`"$pyTarget`" PrependPath=1 Include_test=0 Include_launcher=1" -Wait
+        Remove-Item -Force -ErrorAction SilentlyContinue $pyInstaller
+        Start-Sleep -Seconds 2
+        $sysPy = Find-RealPython
+    }
     if (-not $sysPy) {
         throw "Python installation finished but python.exe could not be located."
     }
@@ -125,10 +160,21 @@ if ($rebuiltVenv -or -not (Test-VenvImports)) {
     }
 }
 
-# 3. Ensure cua-driver.exe is installed with telemetry disabled
+# 3. Ensure cua-driver.exe v0.84.0 is installed with telemetry disabled
+$targetCuaVer = "0.84.0"
 $cuaExe = Find-CuaDriver
-if (-not $cuaExe) {
-    Write-Host "[setup] Installing cua-driver..."
+$needsCuaInstall = (-not $cuaExe)
+if ($cuaExe) {
+    try {
+        $curCuaVer = (& $cuaExe --version 2>$null | Out-String)
+        if ($curCuaVer -notmatch [regex]::Escape($targetCuaVer)) {
+            $needsCuaInstall = $true
+        }
+    } catch { $needsCuaInstall = $true }
+}
+if ($needsCuaInstall) {
+    Write-Host "[setup] Installing cua-driver v$targetCuaVer..."
+    $env:CUA_DRIVER_RS_VERSION = $targetCuaVer
     $localInstaller = Join-Path $Root "vendor\cua\libs\cua-driver\scripts\install.ps1"
     if (Test-Path $localInstaller) {
         & $localInstaller -NoConnect -NoTest

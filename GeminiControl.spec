@@ -25,11 +25,20 @@ hidden_imports = [
     "app.interactions_agent",
     "app.policy",
     "app.backup_hook",
+    "app.container_sync",
+    "truststore",
     "webview",
     "webview.platforms.winforms",
     "clr",
     "pythonnet",
     "winreg",
+    "pythoncom",
+    "pywintypes",
+    "win32com",
+    "win32com.client",
+    "win32com.propsys",
+    "win32com.propsys.propsys",
+    "win32com.propsys.pscon",
     "mcp",
     "mcp.client",
     "mcp.client.stdio",
@@ -39,6 +48,7 @@ hidden_imports = [
     "websockets",
     "pydantic",
     "requests",
+    "certifi",
 ]
 
 datas = [
@@ -72,7 +82,7 @@ for _bin in _cua_dir.iterdir():
     if _bin.is_file() and _bin.suffix.lower() in (".exe", ".dll"):
         binaries.append((str(_bin), "cua-driver"))
 
-for pkg in ("webview", "pythonnet", "clr_loader", "mcp", "google.genai", "websockets", "uvicorn", "starlette", "pydantic"):
+for pkg in ("webview", "pythonnet", "clr_loader", "mcp", "google.genai", "websockets", "uvicorn", "starlette", "pydantic", "truststore"):
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas.extend(pkg_datas)

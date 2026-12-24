@@ -4,5 +4,7 @@ websockets>=12.0
 google-genai>=1.0.0
 mcp>=1.0.0
 pywebview>=5.0.0
+truststore>=0.10.0
+pywin32>=306; sys_platform == "win32"
 pyobjc-framework-Cocoa>=10.0; sys_platform == "darwin"
 pyobjc-framework-WebKit>=10.0; sys_platform == "darwin"
