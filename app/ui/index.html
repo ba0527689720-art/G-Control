@@ -102,6 +102,8 @@
     .topbar-brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 13.5px; }
     .topbar-logo { width: 22px; height: 22px; border-radius: 6px; object-fit: cover; border: 1px solid var(--border-thin); background: var(--bg-surface); }
     .topbar-controls { display: flex; align-items: center; gap: 4px; }
+    .topbar-actions { display: flex; align-items: center; gap: 4px; direction: rtl; }
+    .topbar-actions .top-bare-icon-btn { width: 28px; height: 26px; border-radius: 7px; }
     .win-btn {
       width: 28px; height: 26px; border-radius: 7px; display: grid; place-items: center;
       color: var(--text-secondary); transition: background 0.14s, color 0.14s;
@@ -241,14 +243,49 @@
     .chat-split-wrap.split-open .split-resizer { display: flex; }
     .split-browser-pane { display: none; width: var(--split-browser-w, 50%); min-width: 25%; max-width: 75%; flex-shrink: 0; flex-direction: column; border-left: 1px solid var(--border-thin); background: var(--bg-surface); direction: rtl; }
     .chat-split-wrap.split-open .split-browser-pane { display: flex; }
-    .split-browser-bar { height: 42px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--border-thin); background: var(--bg-surface); direction: ltr; }
-    .split-url-input { flex: 1; min-width: 0; height: 28px; border-radius: 999px; border: 1px solid var(--border-thin); background: var(--bg-pearl); color: var(--text-primary); padding: 0 12px; font-size: 12px; direction: ltr; outline: none; }
-    .split-url-input:focus { border-color: var(--border-med); background: var(--bg-surface); }
+    .split-tabs-strip { height: 36px; flex-shrink: 0; display: flex; align-items: flex-end; gap: 6px; padding: 6px 8px 0; background: #EBECEF; border-bottom: none; direction: ltr; overflow: visible; position: relative; z-index: 2; }
+    body.dark .split-tabs-strip { background: #18181B; }
+    .split-strip-actions { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; padding-bottom: 4px; }
+    .split-strip-icon-btn { width: 26px; height: 26px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border: none; background: transparent; cursor: pointer; padding: 0; flex-shrink: 0; transition: background 0.12s, color 0.12s; }
+    .split-strip-icon-btn:hover { background: rgba(15, 23, 42, 0.08); color: var(--text-primary); }
+    body.dark .split-strip-icon-btn:hover { background: rgba(255, 255, 255, 0.10); }
+    .split-tabs-area { margin-left: auto; display: flex; align-items: flex-end; gap: 2px; min-width: 0; max-width: calc(100% - 68px); height: 100%; }
+    .split-tabs-list { display: flex; align-items: flex-end; gap: 2px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; height: 100%; padding: 0 10px; }
+    .split-tabs-list::-webkit-scrollbar { display: none; }
+    .split-tab-item { height: 30px; max-width: 215px; min-width: 78px; display: inline-flex; align-items: center; gap: 7px; padding: 0 10px 0 8px; border-radius: 10px 10px 0 0; border: none; background: transparent; color: var(--text-secondary); font-size: 12px; cursor: pointer; flex-shrink: 0; direction: ltr; position: relative; transition: background 0.12s, color 0.12s; }
+    .split-tab-item:hover:not(.active) { background: rgba(15, 23, 42, 0.05); color: var(--text-primary); }
+    body.dark .split-tab-item:hover:not(.active) { background: rgba(255, 255, 255, 0.06); }
+    .split-tab-item.active { background: var(--bg-surface); color: var(--text-primary); font-weight: 500; z-index: 3; }
+    .split-tab-item.active::before,
+    .split-tab-item.active::after { content: ""; position: absolute; bottom: 0; width: 10px; height: 10px; pointer-events: none; }
+    .split-tab-item.active::before { left: -10px; border-bottom-right-radius: 10px; box-shadow: 5px 5px 0 4px var(--bg-surface); }
+    .split-tab-item.active::after { right: -10px; border-bottom-left-radius: 10px; box-shadow: -5px 5px 0 4px var(--bg-surface); }
+    .split-tab-favicon { width: 14px; height: 14px; border-radius: 3px; flex-shrink: 0; object-fit: contain; display: block; }
+    .split-tab-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; text-align: right; font-size: 12px; }
+    .split-tab-close { width: 17px; height: 17px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; line-height: 1; color: var(--text-secondary); border: none; background: transparent; cursor: pointer; padding: 0; flex-shrink: 0; }
+    .split-tab-close:hover { background: rgba(15, 23, 42, 0.10); color: var(--text-primary); }
+    body.dark .split-tab-close:hover { background: rgba(255, 255, 255, 0.14); }
+    .split-tab-add { width: 26px; height: 26px; margin-bottom: 2px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 17px; font-weight: 400; color: var(--text-secondary); border: none; background: transparent; cursor: pointer; flex-shrink: 0; transition: background 0.12s, color 0.12s; }
+    .split-tab-add:hover { background: rgba(15, 23, 42, 0.08); color: var(--text-primary); }
+    body.dark .split-tab-add:hover { background: rgba(255, 255, 255, 0.10); }
+    .split-browser-bar { height: 44px; flex-shrink: 0; display: flex; align-items: center; gap: 6px; padding: 0 10px; border-bottom: 1px solid var(--border-thin); border-top: none; background: var(--bg-surface); direction: ltr; position: relative; z-index: 1; }
+    .split-browser-bar .split-nav-btn { width: 28px; height: 28px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; color: var(--text-secondary); border: none; background: transparent; cursor: pointer; padding: 0; flex-shrink: 0; transition: background 0.12s, color 0.12s; }
+    .split-browser-bar .split-nav-btn:hover:not(:disabled) { background: rgba(15, 23, 42, 0.07); color: var(--text-primary); }
+    body.dark .split-browser-bar .split-nav-btn:hover:not(:disabled) { background: rgba(255, 255, 255, 0.10); }
+    .split-browser-bar .split-nav-btn:disabled { opacity: 0.35; cursor: default; pointer-events: none; }
+    .split-nav-group { display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0; }
+    .split-url-input { flex: 1; min-width: 0; height: 30px; border-radius: 999px; border: none; background: #F1F3F4; color: var(--text-primary); padding: 0 14px; font-size: 12.5px; direction: ltr; text-align: right; outline: none; transition: background 0.14s, box-shadow 0.14s; }
+    .split-url-input:focus { background: #E8EAED; text-align: left; box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.12); }
+    body.dark .split-url-input { background: #2B2C30; }
+    body.dark .split-url-input:focus { background: #35363B; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14); }
+    .split-acc-avatar { width: 26px; height: 26px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: #2F3F4D; color: #FFFFFF; font-size: 12px; font-weight: 600; flex-shrink: 0; user-select: none; line-height: 1; }
+    body.dark .split-acc-avatar { background: #475569; }
     .split-browser-viewport { flex: 1; min-height: 0; position: relative; background: var(--bg-pearl); display: flex; align-items: center; justify-content: center; color: var(--text-muted); font-size: 12.5px; }
 
     /* Pure white clean loading overlay during secure cloud auth */
     .chat-split-wrap.auth-wait-open .split-resizer { display: none !important; }
     .chat-split-wrap.auth-wait-open .split-browser-pane { border-left: 0 !important; background: #ffffff !important; }
+    .split-browser-pane.auth-wait-clean .split-tabs-strip,
     .split-browser-pane.auth-wait-clean .split-browser-bar,
     .split-browser-pane.auth-wait-clean .split-prov-banner { display: none !important; }
     .split-browser-pane.auth-wait-clean .split-browser-viewport { background: #ffffff !important; }
@@ -259,15 +296,15 @@
     .auth-wait-label { font-size: 15px; font-weight: 600; color: #18181B; text-align: center; }
 
     /* Frameless window edge & corner resize hit zones */
-    .win-resize-edge { position: fixed; z-index: 9999; background: transparent; user-select: none; }
-    .win-resize-edge.edge-n { top: 0; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
-    .win-resize-edge.edge-s { bottom: 0; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
-    .win-resize-edge.edge-w { top: 10px; bottom: 10px; left: 0; width: 7px; cursor: ew-resize; }
-    .win-resize-edge.edge-e { top: 10px; bottom: 10px; right: 0; width: 7px; cursor: ew-resize; }
-    .win-resize-edge.edge-nw { top: 0; left: 0; width: 13px; height: 13px; cursor: nwse-resize; }
-    .win-resize-edge.edge-ne { top: 0; right: 0; width: 13px; height: 13px; cursor: nesw-resize; }
-    .win-resize-edge.edge-sw { bottom: 0; left: 0; width: 13px; height: 13px; cursor: nesw-resize; }
-    .win-resize-edge.edge-se { bottom: 0; right: 0; width: 13px; height: 13px; cursor: nwse-resize; }
+    .win-resize-edge { position: fixed; z-index: 99999; background: transparent; user-select: none; touch-action: none; }
+    .win-resize-edge.edge-n { top: 0; left: 12px; right: 12px; height: 7px; cursor: ns-resize; }
+    .win-resize-edge.edge-s { bottom: 0; left: 12px; right: 12px; height: 7px; cursor: ns-resize; }
+    .win-resize-edge.edge-w { top: 12px; bottom: 12px; left: 0; width: 7px; cursor: ew-resize; }
+    .win-resize-edge.edge-e { top: 12px; bottom: 12px; right: 0; width: 7px; cursor: ew-resize; }
+    .win-resize-edge.edge-nw { top: 0; left: 0; width: 14px; height: 14px; cursor: nwse-resize; }
+    .win-resize-edge.edge-ne { top: 0; right: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+    .win-resize-edge.edge-sw { bottom: 0; left: 0; width: 14px; height: 14px; cursor: nesw-resize; }
+    .win-resize-edge.edge-se { bottom: 0; right: 0; width: 14px; height: 14px; cursor: nwse-resize; }
 
     @media (max-width: 860px) {
       .sidebar:not(.collapsed) { width: 180px; padding: 10px 8px; }
@@ -295,7 +332,15 @@
     .view-trigger-btn { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; color: var(--text-primary); background: var(--bg-surface); border: 1px solid var(--border-thin); white-space: nowrap; }
     .view-trigger-btn:hover { background: var(--bg-pearl-hover); }
     .sync-top-btn.sync-icon-only { width: 28px; height: 28px; padding: 0; justify-content: center; flex-shrink: 0; }
-    .sync-top-btn.syncing .sync-spin-ico { animation: spin360 0.85s linear infinite; }
+    .sync-top-btn.syncing .sync-spin-ico,
+    .top-bare-icon-btn.syncing .sync-spin-ico { animation: spin360 0.85s linear infinite; }
+    .top-bare-icons-group { display: inline-flex; align-items: center; gap: 2px; }
+    .top-bare-icon-btn {
+      width: 24px; height: 26px; padding: 0; border: none; background: transparent; box-shadow: none;
+      border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
+      color: var(--text-secondary); flex-shrink: 0; transition: background 0.14s, color 0.14s;
+    }
+    .top-bare-icon-btn:hover { background: var(--bg-pearl-hover); color: var(--text-primary); }
     @keyframes spin360 { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
     .view-popover { display: none; position: absolute; top: calc(100% + 6px); right: 0; width: 228px; background: var(--bg-surface); border: 1px solid var(--border-thin); border-radius: 12px; padding: 8px; box-shadow: var(--shadow-pill); z-index: 55; flex-direction: column; gap: 7px; direction: rtl; }
     .view-popover.open { display: flex; }
@@ -382,12 +427,48 @@
     .status-val.dim { color: var(--text-muted); font-weight: 500; }
 
     .segmented { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 3px; border-radius: 10px; background: var(--bg-pearl); border: 1px solid var(--border-thin); }
+    .segmented.cols-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
     .seg-opt { padding: 6px; border-radius: 7px; font-size: 12px; font-weight: 500; color: var(--text-secondary); text-align: center; cursor: pointer; display: block; }
     .seg-opt.selected { background: var(--bg-surface); border: 1px solid var(--border-thin); color: var(--text-primary); font-weight: 600; box-shadow: var(--shadow-soft); }
 
     .hint-row { display: flex; gap: 6px; }
-    .logs-box { max-height: 115px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--text-secondary); font-family: ui-monospace, Consolas, monospace; direction: ltr; text-align: left; }
-    .log-entry { padding: 3px 6px; border-radius: 6px; background: var(--bg-pearl); word-break: break-word; }
+    .logs-box { height: 138px; min-height: 76px; max-height: 520px; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; line-height: 1.45; color: var(--text-secondary); direction: rtl; text-align: right; }
+    .log-entry { padding: 5px 7px; border-radius: 7px; background: var(--bg-pearl); word-break: break-word; display: block; }
+    .log-time { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 600; color: var(--text-primary); margin-left: 7px; margin-inline-end: 0; unicode-bidi: isolate; direction: ltr; display: inline-block; }
+    .log-he { font-weight: 600; color: var(--text-primary); }
+    .log-cmd { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; font-weight: 400; color: var(--text-secondary); unicode-bidi: isolate; }
+    .logs-resize-handle { height: 10px; margin-top: -3px; display: flex; align-items: center; justify-content: center; cursor: ns-resize; user-select: none; opacity: 0.72; transition: opacity 0.14s ease; }
+    .logs-resize-handle:hover, .logs-resize-handle.active { opacity: 1; }
+    .logs-resize-bar { width: 36px; height: 3px; border-radius: 999px; background: var(--border-med); }
+
+    /* More Settings Collapsible Card (AI Studio style) */
+    .card-collapse-head { cursor: pointer; margin-bottom: 0; user-select: none; }
+    .card-collapse-chev { transition: transform 0.18s ease; color: var(--text-muted); }
+    .card-collapsible.open .card-collapse-chev { transform: rotate(180deg); }
+    .more-settings-wrap { display: none; flex-direction: column; margin-top: 8px; border-top: 1px solid var(--border-thin); padding-top: 2px; }
+    .card-collapsible.open > .more-settings-wrap { display: flex; }
+    .more-setting-item { border-bottom: 1px solid var(--border-thin); padding: 9px 0; }
+    .more-setting-item:last-child { border-bottom: none; padding-bottom: 2px; }
+    .more-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+    .more-setting-meta { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+    .more-setting-title { font-size: 12.5px; font-weight: 500; color: var(--text-primary); line-height: 1.3; }
+    .more-setting-sub { font-size: 10.5px; color: var(--text-muted); line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .more-setting-ctrl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+    .more-edit-btn { font-size: 11.5px; font-weight: 500; color: var(--text-muted); padding: 2px 6px; border-radius: 6px; transition: color 0.14s, background 0.14s; }
+    .more-edit-btn:hover, .more-edit-btn.open { color: var(--text-primary); background: var(--bg-pearl); }
+    .more-sub-panel { display: none; flex-direction: column; gap: 7px; margin-top: 8px; padding: 8px 9px; border-radius: 9px; background: var(--bg-pearl); border: 1px solid var(--border-thin); }
+    .more-sub-panel.open { display: flex; }
+    .more-sub-field { display: flex; flex-direction: column; gap: 4px; }
+    .more-sub-label { font-size: 11px; font-weight: 600; color: var(--text-secondary); }
+    .gc-switch { position: relative; display: inline-block; width: 36px; height: 20px; flex-shrink: 0; cursor: pointer; }
+    .gc-switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .gc-switch-track { position: absolute; inset: 0; border-radius: 999px; background: #D4D4D8; transition: background 0.18s ease; }
+    body.dark .gc-switch-track { background: #3F4046; }
+    .gc-switch input:checked + .gc-switch-track { background: #18181B; }
+    body.dark .gc-switch input:checked + .gc-switch-track { background: #F4F4F5; }
+    .gc-switch-thumb { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.22); transition: transform 0.18s ease, background 0.18s ease; }
+    .gc-switch input:checked + .gc-switch-track .gc-switch-thumb { transform: translateX(16px); }
+    body.dark .gc-switch input:checked + .gc-switch-track .gc-switch-thumb { background: #18181B; }
 
     .conf-card { padding: 8px; border-radius: 9px; background: var(--bg-pearl); border: 1px solid var(--border-thin); display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
     .conf-tool { font-size: 12px; font-weight: 700; }
@@ -502,8 +583,9 @@
     .seg-btn.active-ask { background: var(--bg-surface); color: var(--warn); font-weight: 600; box-shadow: var(--shadow-soft); }
     .seg-btn.active-disabled { background: var(--bg-surface); color: var(--err); font-weight: 600; box-shadow: var(--shadow-soft); }
     .perm-cat-list { display: flex; flex-direction: column; gap: 8px; }
-    .perm-cat-card { border: 1px solid var(--border-thin); border-radius: 12px; background: var(--bg-surface); overflow: hidden; }
-    .perm-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; cursor: pointer; transition: background 0.14s; }
+    .perm-cat-card { border: 1px solid var(--border-thin); border-radius: 12px; background: var(--bg-surface); overflow: hidden; transition: border-color 0.16s ease, box-shadow 0.16s ease; }
+    .perm-cat-card.open { box-shadow: 0 4px 14px rgba(15, 23, 42, 0.04); }
+    .perm-cat-head { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; cursor: pointer; transition: background 0.14s ease; }
     .perm-cat-head:hover { background: var(--bg-pearl); }
     .perm-cat-meta { flex: 1; min-width: 200px; display: flex; flex-direction: column; gap: 3px; }
     .perm-cat-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -514,11 +596,14 @@
     .perm-select.st-allowed { color: var(--ok); }
     .perm-select.st-ask { color: var(--warn); }
     .perm-select.st-disabled { color: var(--err); }
-    .perm-sub-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-secondary); padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border-thin); background: var(--bg-surface); }
+    .perm-sub-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--text-secondary); padding: 5px 9px; border-radius: 8px; border: 1px solid var(--border-thin); background: var(--bg-surface); transition: background 0.14s ease, border-color 0.14s ease; }
+    .perm-sub-toggle:hover { background: var(--bg-pearl); }
     .perm-cat-card.open .perm-sub-chev { transform: rotate(180deg); }
-    .perm-sub-chev { transition: transform 0.15s ease; }
-    .perm-sub-list { display: none; border-top: 1px solid var(--border-thin); background: var(--bg-pearl); padding: 6px 14px; flex-direction: column; }
-    .perm-cat-card.open .perm-sub-list { display: flex; }
+    .perm-sub-chev { transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1); }
+    .perm-sub-wrap { display: grid; grid-template-rows: 0fr; opacity: 0; transition: grid-template-rows 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease; }
+    .perm-cat-card.open > .perm-sub-wrap { grid-template-rows: 1fr; opacity: 1; }
+    .perm-sub-list { display: flex; overflow: hidden; min-height: 0; border-top: 0 solid transparent; background: var(--bg-pearl); padding: 0 14px; flex-direction: column; transition: padding 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease; }
+    .perm-cat-card.open > .perm-sub-wrap > .perm-sub-list { border-top: 1px solid var(--border-thin); padding: 6px 14px; }
     .perm-sub-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--border-thin); flex-wrap: wrap; }
     .perm-sub-row:last-child { border-bottom: none; }
     .perm-mode-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 13px; border-radius: 11px; background: var(--bg-pearl); border: 1px solid var(--border-thin); font-size: 12.5px; flex-wrap: wrap; }
@@ -546,8 +631,8 @@
     .ctx-item:hover:not(:disabled) { background: var(--bg-pearl); }
     .ctx-item:disabled { opacity: 0.4; cursor: default; }
 
-    .toast { position: fixed; bottom: 20px; left: 20px; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-med); box-shadow: var(--shadow-pill); padding: 8px 14px; border-radius: 10px; font-size: 12.5px; opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 95; }
-    .toast.show { opacity: 1; }
+    .toast { position: fixed; top: 5px; left: 50%; transform: translateX(-50%); height: 30px; max-width: calc(100vw - 320px); display: inline-flex; align-items: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; background: var(--bg-surface); color: var(--text-primary); border: 1px solid var(--border-med); box-shadow: var(--shadow-pill); padding: 0 14px; border-radius: 999px; font-size: 12.5px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 0.18s; z-index: 99999; cursor: pointer; }
+    .toast.show { opacity: 1; pointer-events: auto; }
 
     /* First-run onboarding wizard (single clean 660x540 rectangular frame, no blurred chat) */
     body.onboarding-mode { background: var(--bg-surface); }
@@ -595,20 +680,29 @@
 <body>
   <!-- TOP FRAMELESS CHROME BAR -->
   <header class="topbar pywebview-drag-region" id="topbar">
-    <div class="topbar-brand">
-      <img class="topbar-logo" src="/ui/assets/gemini_robot.png" alt="Gemini Control" />
-      <span>Gemini Control</span>
-    </div>
     <div class="topbar-controls">
-      <button class="win-btn" id="btn-minimize" title="מזער">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      <button class="win-btn close" id="btn-close" title="סגור">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
       <button class="win-btn" id="btn-fullscreen" title="הגדל / שחזר חלון">
         <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
       </button>
-      <button class="win-btn close" id="btn-close" title="סגור">
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      <button class="win-btn" id="btn-minimize" title="מזער">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
       </button>
+    </div>
+    <div class="topbar-actions">
+      <div class="top-bare-icons-group">
+        <button type="button" class="top-bare-icon-btn sync-top-btn" id="btn-chat-sync" title="סנכרן שיחות ורענן תצוגה ודפדפן" aria-label="סנכרן שיחות">
+          <svg class="sync-spin-ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        </button>
+        <button type="button" class="top-bare-icon-btn" id="btn-open-browser" title="פתח דפדפן פנימי (ברירת מחדל: Google)" aria-label="פתח דפדפן פנימי">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+        </button>
+        <button type="button" class="top-bare-icon-btn" id="btn-show-agent-browser" title="הצג את הדפדפן הפנימי של הסוכן" aria-label="הצג את הדפדפן הפנימי של הסוכן" style="display:none;">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
+        </button>
+      </div>
     </div>
   </header>
 
@@ -672,6 +766,7 @@
 
     <!-- 2. CENTER WORKSPACE -->
     <main class="main-area">
+      <div id="global-approvals-box" style="display:none; flex-direction:column; gap:8px; width:100%; max-width:740px; margin:10px auto 0; padding:0 16px; flex-shrink:0; z-index:30;"></div>
       <!-- CHAT VIEW -->
       <section class="view-panel active" id="view-chat">
         <div class="chat-split-wrap" id="chat-split-wrap">
@@ -680,13 +775,6 @@
               <div class="floating-top-actions" id="floating-top-actions" style="display:none;">
                 <button class="icon-btn floating-drawer-btn" id="open-drawer-btn" title="פתח סרגל בקרה">
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
-                </button>
-                <button type="button" class="view-trigger-btn sync-top-btn sync-icon-only" id="btn-chat-sync-float" title="סנכרן שיחות ורענן תצוגה" aria-label="סנכרן שיחות" style="box-shadow:var(--shadow-soft);">
-                  <svg class="sync-spin-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                </button>
-                <button type="button" class="view-trigger-btn" id="btn-show-agent-browser-float" title="הצג את הדפדפן הפנימי של הסוכן" style="display:none; box-shadow:var(--shadow-soft);">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-                  <span>הצג דפדפן</span>
                 </button>
               </div>
               <div id="chat-approvals-box" style="display:none; flex-direction:column; gap:8px; width:100%; max-width:740px; margin:0 auto;"></div>
@@ -705,19 +793,36 @@
           </div>
           <div class="split-resizer" id="split-resizer" title="גרור לשינוי גודל הדפדפן והצ'אט"></div>
           <div class="split-browser-pane" id="split-browser-pane">
+            <div class="split-tabs-strip" id="split-tabs-strip">
+              <div class="split-strip-actions">
+                <button type="button" class="split-strip-icon-btn" id="btn-split-close" title="סגור דפדפן פנימי" aria-label="סגור דפדפן פנימי">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+                <button type="button" class="split-strip-icon-btn" id="btn-split-stop" title="הסתר דפדפן" aria-label="הסתר דפדפן">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/><line x1="2" y1="2" x2="22" y2="22"/></svg>
+                </button>
+              </div>
+              <div class="split-tabs-area">
+                <button type="button" class="split-tab-add" id="btn-split-new-tab" title="כרטיסייה חדשה (Google)">+</button>
+                <div class="split-tabs-list" id="split-tabs-list"></div>
+              </div>
+            </div>
             <div class="split-browser-bar">
-              <button class="icon-btn" id="btn-split-close" title="סגור תצוגת דפדפן פנימי">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
+              <button type="button" class="split-nav-btn" id="btn-split-home" title="דף הבית (Google)" aria-label="דף הבית (Google)">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9.5L12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/></svg>
               </button>
-              <button class="head-pill-btn" id="btn-split-stop" style="height:28px; padding:0 10px; font-size:12px;">הסתר</button>
-              <span id="split-browser-acc-badge" style="display:none; font-size:11px; font-weight:600; padding:2px 8px; border-radius:999px; background:var(--accent-soft); color:var(--accent); white-space:nowrap; direction:rtl;"></span>
               <input class="split-url-input" id="split-browser-url" type="text" placeholder="https://www.google.com" />
-              <button class="icon-btn" id="btn-split-reload" title="רענן">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-              </button>
-              <button class="icon-btn" id="btn-split-back" title="חזור">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
-              </button>
+              <div class="split-nav-group">
+                <button type="button" class="split-nav-btn" id="btn-split-reload" title="רענן" aria-label="רענן">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+                <button type="button" class="split-nav-btn" id="btn-split-back" title="חזור" aria-label="חזור">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+                </button>
+                <button type="button" class="split-nav-btn" id="btn-split-forward" title="קדימה" aria-label="קדימה">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                </button>
+              </div>
             </div>
             <div class="split-prov-banner" id="split-prov-login-banner">
               <span id="split-prov-login-text">התחבר לחשבון הגוגל כאן — הקמת הפרויקט תמשיך אוטומטית מיד בסיום</span>
@@ -840,10 +945,10 @@
                 <div class="setting-row">
                   <div>
                     <div class="setting-title">גרסה ועדכוני תוכנה</div>
-                    <div class="setting-desc" id="app-update-status-desc">גרסה נוכחית: v2.0.2 • בדיקת עדכונים מול GitHub Releases</div>
+                    <div class="setting-desc" id="app-update-status-desc">גרסה נוכחית: v2.0.3 • בדיקת עדכונים מול GitHub Releases</div>
                   </div>
                   <div style="display:flex; gap:8px; align-items:center;">
-                    <span class="tag-pill" id="app-version-pill">v2.0.2</span>
+                    <span class="tag-pill" id="app-version-pill">v2.0.3</span>
                     <button type="button" class="btn-surface" id="btn-check-updates" style="white-space:nowrap;">בדוק עדכונים</button>
                   </div>
                 </div>
@@ -992,9 +1097,116 @@
                 </div>
                 <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
                   <input class="field-input" id="tool-search" style="max-width:320px;" placeholder="חיפוש הגדרה, פעולה או כלי..." />
-                  <span style="font-size:12px; color:var(--text-muted);">לחץ על כל קטגוריה לפתיחת תתי-הגדרות פרטניות</span>
+                  <span style="font-size:12px; color:var(--text-muted);">לחץ על כל שורה לפתיחת תתי-הגדרות פרטניות</span>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                <div class="perm-cat-list" id="tools-top-cards">
+                  <div class="perm-cat-card" id="perm-card-workspace" data-static-card="workspace">
+                    <div class="perm-cat-head" data-toggle-static-card="perm-card-workspace">
+                      <div class="perm-cat-meta">
+                        <div class="perm-cat-title-row">
+                          <span class="perm-cat-title">הגבלת גישה לתיקייה וקבצים</span>
+                        </div>
+                        <div class="perm-cat-desc">הגדר תיקיית עבודה וחסום יציאה של הסוכן לקבצים מחוץ לתיקייה זו</div>
+                      </div>
+                      <div class="perm-cat-actions" data-stop-toggle="1">
+                        <button type="button" class="perm-sub-toggle" data-toggle-static-card="perm-card-workspace">
+                          <span>תתי-הגדרות (2)</span>
+                          <svg class="perm-sub-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <select class="perm-select st-allowed" id="tools-allow-outside-quick">
+                          <option value="true">מותר</option>
+                          <option value="false">מוגבל לתיקייה</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="perm-sub-wrap">
+                      <div class="perm-sub-list">
+                        <div class="perm-sub-row">
+                          <div class="tool-meta">
+                            <div class="tool-name">תיקיית עבודה מותרת</div>
+                            <div class="tool-desc">הנתיב הראשי שבו הסוכן רשאי לקרוא ולערוך קבצים</div>
+                          </div>
+                          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <input class="field-input" id="tools-workspace-input" dir="ltr" style="width:220px; height:32px;" placeholder="C:\Users\..." />
+                            <button type="button" class="btn-outline" id="btn-pick-workspace" style="height:32px; white-space:nowrap;">בחר תיקייה...</button>
+                          </div>
+                        </div>
+                        <div class="perm-sub-row">
+                          <div class="tool-meta">
+                            <div class="tool-name">גישה לקבצים מחוץ לתיקייה</div>
+                            <div class="tool-desc">מאפשר או חוסם גישה של הסוכן לנתיבים שמחוץ לתיקיית העבודה</div>
+                          </div>
+                          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+                            <select class="field-input" id="tools-allow-outside" style="width:210px; height:32px;">
+                              <option value="false">חסום — הגבל לתיקייה זו בלבד</option>
+                              <option value="true">מותר — גישה חופשית במחשב</option>
+                            </select>
+                            <button type="button" class="btn-surface" id="btn-apply-workspace-rule" style="height:32px; white-space:nowrap;">החל הגבלה</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="perm-cat-card" id="perm-card-focus-notify" data-static-card="focus_notify">
+                    <div class="perm-cat-head" data-toggle-static-card="perm-card-focus-notify">
+                      <div class="perm-cat-meta">
+                        <div class="perm-cat-title-row">
+                          <span class="perm-cat-title">פוקוס, חלונות רקע והתראות סיום</span>
+                        </div>
+                        <div class="perm-cat-desc">פתיחת חלונות הסוכן ברקע תמיד, אישור גניבת פוקוס והתראת סיום משימה</div>
+                      </div>
+                      <div class="perm-cat-actions" data-stop-toggle="1">
+                        <button type="button" class="perm-sub-toggle" data-toggle-static-card="perm-card-focus-notify">
+                          <span>תתי-הגדרות (3)</span>
+                          <svg class="perm-sub-chev" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+                        </button>
+                        <select class="perm-select st-ask" id="tools-focus-policy-quick">
+                          <option value="ask">שאל בחלון</option>
+                          <option value="allow">אפשר תמיד</option>
+                          <option value="block">חסום תמיד</option>
+                        </select>
+                      </div>
+                    </div>
+                    <div class="perm-sub-wrap">
+                      <div class="perm-sub-list">
+                        <div class="perm-sub-row">
+                          <div class="tool-meta">
+                            <div class="tool-name">פתיחת חלונות הסוכן ברקע תמיד</div>
+                            <div class="tool-desc">שומר חלונות שהסוכן פותח מאחורי החלון הפעיל ללא גניבת פוקוס (חלונות שלך אינם מושפעים)</div>
+                          </div>
+                          <div class="seg-group">
+                            <button type="button" class="seg-btn active-allowed" id="set-bg-launch-on">מופעל</button>
+                            <button type="button" class="seg-btn" id="set-bg-launch-off">כבוי</button>
+                          </div>
+                        </div>
+                        <div class="perm-sub-row">
+                          <div class="tool-meta">
+                            <div class="tool-name">אישור לפני גניבת פוקוס (מעבר לחזית)</div>
+                            <div class="tool-desc">קובע האם לשאול בחלון Windows לפני שהסוכן מעביר חלון לחזית, לאשר תמיד או לחסום</div>
+                          </div>
+                          <div class="seg-group">
+                            <button type="button" class="seg-btn active-ask" id="set-focus-ask">שאל בחלון</button>
+                            <button type="button" class="seg-btn" id="set-focus-allow">אפשר תמיד</button>
+                            <button type="button" class="seg-btn" id="set-focus-block">חסום תמיד</button>
+                          </div>
+                        </div>
+                        <div class="perm-sub-row">
+                          <div class="tool-meta">
+                            <div class="tool-name">התראת חלון Windows בסיום משימה</div>
+                            <div class="tool-desc">מקפיץ חלון הודעה של Windows והתראה כשהמשימה בצ׳אט, בסוכן או בסיכום מסתיימת</div>
+                          </div>
+                          <div class="seg-group">
+                            <button type="button" class="seg-btn active-allowed" id="set-task-notify-on">מופעל</button>
+                            <button type="button" class="seg-btn" id="set-task-notify-off">כבוי</button>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
                 <div class="perm-cat-list" id="tools-list"></div>
+                </div>
               </div>
             </div>
 
@@ -1042,13 +1254,6 @@
 
               </div>
             </div>
-            <button type="button" class="view-trigger-btn sync-top-btn sync-icon-only" id="btn-chat-sync" title="סנכרן שיחות ורענן תצוגה ודפדפן" aria-label="סנכרן שיחות">
-              <svg class="sync-spin-ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            </button>
-            <button type="button" class="view-trigger-btn" id="btn-show-agent-browser" title="הצג את הדפדפן הפנימי של הסוכן" style="display:none;">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="12" y1="4" x2="12" y2="20"/></svg>
-              <span>הצג דפדפן</span>
-            </button>
           </div>
           <button class="icon-btn" id="drawer-close-btn" title="סגור מגירה" style="flex-shrink:0;">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="15" y1="3" x2="15" y2="21"/></svg>
@@ -1110,47 +1315,126 @@
           </div>
         </div>
 
-        <!-- Permissions Toggle -->
-        <div class="card">
-          <div class="card-label">
-            <span>מצב הרשאות</span>
-            <button class="tiny-action" id="btn-sliders-tools" style="padding:2px 6px;">הרשאות כלים</button>
+        <!-- Collapsible More Settings (closed by default, right after Status & Connections) -->
+        <div class="card card-collapsible" id="drawer-more-settings-card">
+          <div class="card-label card-collapse-head" id="btn-toggle-more-settings">
+            <span>הגדרות נוספות</span>
+            <svg class="card-collapse-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
           </div>
-          <div class="segmented">
-            <label class="seg-opt" id="lbl-perm-safe">
-              <input type="radio" name="safety_mode" id="toggle-safe" style="display:none;" />
-              <span>מצב בטוח</span>
-            </label>
-            <label class="seg-opt selected" id="lbl-perm-full">
-              <input type="radio" name="safety_mode" id="toggle-full" style="display:none;" checked />
-              <span>גישה מלאה</span>
-            </label>
-          </div>
-          <div id="sub-safe-mode" style="font-size:11px; color:var(--text-muted); margin-top:6px; text-align:center;">כבוי (הרצה אוטונומית)</div>
-          <div style="margin-top:8px; padding-top:8px; border-top:1px solid var(--border-thin);">
-            <div class="card-label" style="margin-bottom:6px;">
-              <span>תרגום מחשבות</span>
-              <span id="sub-tr-thoughts" style="font-size:10.5px; color:var(--text-muted); font-weight:500;">מחשבות ומשימות בלבד</span>
+          <div class="more-settings-wrap" id="drawer-more-settings-wrap">
+            <!-- 1. Permissions Mode -->
+            <div class="more-setting-item">
+              <div class="more-setting-row">
+                <div class="more-setting-meta">
+                  <div class="more-setting-title">מצב הרשאות</div>
+                  <div class="more-setting-sub" id="sub-perm-summary">גישה מלאה (מצב בטוח כבוי)</div>
+                </div>
+                <div class="more-setting-ctrl">
+                  <button type="button" class="more-edit-btn" id="btn-edit-perm-drawer">לערוך</button>
+                  <label class="gc-switch" title="הפעל מצב בטוח (דורש אישור לפי כללים)">
+                    <input type="checkbox" id="sw-safe-mode" />
+                    <span class="gc-switch-track"><span class="gc-switch-thumb"></span></span>
+                  </label>
+                </div>
+              </div>
+              <div class="more-sub-panel" id="more-perm-editor">
+                <div class="segmented">
+                  <label class="seg-opt" id="lbl-perm-safe">
+                    <input type="radio" name="safety_mode" id="toggle-safe" style="display:none;" />
+                    <span>מצב בטוח</span>
+                  </label>
+                  <label class="seg-opt selected" id="lbl-perm-full">
+                    <input type="radio" name="safety_mode" id="toggle-full" style="display:none;" checked />
+                    <span>גישה מלאה</span>
+                  </label>
+                </div>
+                <div id="sub-safe-mode" style="font-size:11px; color:var(--text-muted); text-align:center;">כבוי (הרצה אוטונומית)</div>
+                <button type="button" class="btn-outline" id="btn-sliders-tools" style="width:100%; font-size:11.5px; padding:5px 8px;">הרשאות כלים מפורטות ↗</button>
+              </div>
             </div>
-            <div class="segmented">
-              <button type="button" class="seg-opt selected" id="btn-tr-thoughts-on">מופעל</button>
-              <button type="button" class="seg-opt" id="btn-tr-thoughts-off">כבוי</button>
+
+            <!-- 2. Translate Thoughts -->
+            <div class="more-setting-item">
+              <div class="more-setting-row">
+                <div class="more-setting-meta">
+                  <div class="more-setting-title">תרגום מחשבות</div>
+                  <div class="more-setting-sub" id="sub-tr-thoughts">מחשבות ומשימות בלבד</div>
+                </div>
+                <div class="more-setting-ctrl">
+                  <label class="gc-switch" title="תרגום מחשבות ומשימות לעברית">
+                    <input type="checkbox" id="sw-tr-thoughts" checked />
+                    <span class="gc-switch-track"><span class="gc-switch-thumb"></span></span>
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <!-- 3. Voice Dictation Hotkey -->
+            <div class="more-setting-item">
+              <div class="more-setting-row">
+                <div class="more-setting-meta">
+                  <div class="more-setting-title">הפעלה קולית</div>
+                  <div class="more-setting-sub" id="sub-voice-hotkey">Ctrl פעמיים • המתנה 1.5 שנ׳</div>
+                </div>
+                <div class="more-setting-ctrl">
+                  <button type="button" class="more-edit-btn" id="btn-edit-voice-drawer">לערוך</button>
+                  <label class="gc-switch" title="הפעלה וסיום הקלטה ושליחה בלחיצה כפולה">
+                    <input type="checkbox" id="sw-voice-enabled" checked />
+                    <span class="gc-switch-track"><span class="gc-switch-thumb"></span></span>
+                  </label>
+                </div>
+              </div>
+              <div class="more-sub-panel" id="more-voice-editor">
+                <div class="more-sub-field">
+                  <span class="more-sub-label">מקש הפעלה (לחיצה פעמיים ברצף)</span>
+                  <div style="display:flex; gap:5px; align-items:center;">
+                    <select class="field-select" id="voice-hotkey-key" style="flex:1; min-width:0; font-size:11.5px; padding:4px 7px;">
+                      <option value="ctrl_double">Ctrl פעמיים</option>
+                      <option value="shift_double">Shift פעמיים</option>
+                      <option value="alt_double">Alt פעמיים</option>
+                      <option value="enter_double">Enter פעמיים</option>
+                      <option value="capslock_double">CapsLock פעמיים</option>
+                      <option value="f8_double">F8 פעמיים</option>
+                      <option value="f9_double">F9 פעמיים</option>
+                      <option value="pause_double">Pause פעמיים</option>
+                    </select>
+                    <button type="button" class="btn-outline" id="btn-voice-capture-key" style="font-size:11px; padding:4px 7px; white-space:nowrap;">קבע מקש</button>
+                  </div>
+                </div>
+                <div class="more-sub-field">
+                  <span class="more-sub-label">המתנה לפני שליחה אוטומטית</span>
+                  <select class="field-select" id="voice-send-delay" style="font-size:11.5px; padding:4px 7px;">
+                    <option value="1000">1 שנייה</option>
+                    <option value="1500" selected>1.5 שניות (מומלץ)</option>
+                    <option value="2000">2 שניות</option>
+                    <option value="2500">2.5 שניות</option>
+                  </select>
+                </div>
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; padding-top:2px;">
+                  <span style="font-size:11px; color:var(--text-secondary);">האזן גם מחוץ לחלון (גלובלי)</span>
+                  <label class="gc-switch" title="פועל גם כשחלון אחר בפוקוס או כשהחלון ממוזער">
+                    <input type="checkbox" id="sw-voice-global" checked />
+                    <span class="gc-switch-track"><span class="gc-switch-thumb"></span></span>
+                  </label>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- Collapsible Activity Log -->
-        <div class="card">
-          <div class="card-label" style="cursor:pointer; margin-bottom:0;" onclick="const b=document.getElementById('drawer-logs-wrap'); b.style.display=b.style.display==='none'?'flex':'none';">
+        <!-- Collapsible Activity Log (open by default, after More Settings) -->
+        <div class="card card-collapsible open" id="drawer-logs-card">
+          <div class="card-label card-collapse-head" id="btn-toggle-logs-card">
             <span>יומן פעילות</span>
-            <span style="font-size:11px; color:var(--text-muted);">▾</span>
+            <svg class="card-collapse-chev" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
           </div>
-          <div id="drawer-logs-wrap" style="display:none; flex-direction:column; gap:8px; margin-top:9px;">
+          <div id="drawer-logs-wrap" style="display:flex; flex-direction:column; gap:7px; margin-top:9px;">
             <div style="display:flex; justify-content:space-between; align-items:center;">
               <span style="font-size:11px; color:var(--text-muted);">יומן אחרון</span>
               <button class="tiny-action" id="btn-clear-logs" style="padding:2px 6px;">נקה</button>
             </div>
             <div class="logs-box" id="logs-box"></div>
+            <div class="logs-resize-handle" id="logs-resize-handle" title="גרור לשינוי גובה חלון היומן"><div class="logs-resize-bar"></div></div>
           </div>
         </div>
       </div>
@@ -1355,6 +1639,24 @@
 
             <button type="button" class="onb-stall-banner" id="btn-onb-stall-manual">נראה שמשהו השתבש בהגדרה האוטומטית — לחץ לסיום הגדרה ידנית</button>
           </div>
+          <details class="sub-box" style="padding:10px 12px;">
+            <summary style="cursor:pointer; font-size:12.5px; font-weight:600; color:var(--text-primary);">משתמשי נטפרי? הנחיות והעתקת פנייה לפתיחת הגישה</summary>
+            <div style="display:flex; flex-direction:column; gap:10px; margin-top:10px; font-size:12px; color:var(--text-secondary); line-height:1.6;">
+              <div style="display:flex; flex-direction:column; gap:5px;">
+                <div style="font-weight:700; color:var(--text-primary);">מה לבקש מהסוכן</div>
+                <div>בשיחה עם הסוכן בצ׳אט בתוכנה, מבקשים ממנו להפוך את הפרויקט מפרטי לציבורי, לפרסם אותו, ולתת לך גם את קישור התצוגה המקדימה וגם את הקישור הקבוע של השרת. אפשר לכתוב לו כך:</div>
+                <div style="background:rgba(15,23,42,0.04); border:1px solid var(--border-subtle, #e2e8f0); border-radius:8px; padding:8px 10px; color:var(--text-primary);">הפוך בבקשה את הפרויקט מפרטי לציבורי, פרסם אותו כדי שיהיה זמין לבדיקה חיצונית, ותן לי את כתובת התצוגה המקדימה ואת הכתובת הקבועה שמתקבלת לאחר הפרסום.</div>
+                <div><button type="button" class="btn-surface" id="btn-copy-netfree-agent-prompt" style="font-size:12px; padding:5px 11px;">העתק בקשה לסוכן</button></div>
+              </div>
+              <div style="display:flex; flex-direction:column; gap:5px;">
+                <div style="font-weight:700; color:var(--text-primary);">מה לכתוב לנטפרי</div>
+                <div>במערכת הפניות של נטפרי מצרפים את שני הקישורים שקיבלת מהסוכן, וכותבים הסבר ברור שמבהיר שמדובר בכלי טכני אישי ולא באתר תוכן:</div>
+                <div style="background:rgba(15,23,42,0.04); border:1px solid var(--border-subtle, #e2e8f0); border-radius:8px; padding:8px 10px; color:var(--text-primary);">שלום רב, מצורפים הקישור הקבוע וקישור התצוגה המקדימה של פרויקט אישי שהקמתי בגוגל AI סטודיו. הפרויקט משמש אך ורק כגשר חיבור מקומי עבור תוכנה שמאפשרת לסוכן להריץ פקודות טכניות במחשב האישי שלי. אין באתר תוכן חיצוני או תכנים בעייתיים, אלא תשתית טכנית פרטית לעבודה בלבד. הפכתי את האפליקציה לזמינה לבדיקה</div>
+                <div><button type="button" class="btn-surface" id="btn-copy-netfree-msg" style="font-size:12px; padding:5px 11px;">העתק נוסח פנייה לנטפרי</button></div>
+              </div>
+              <div style="font-size:11.5px; opacity:0.85;">אם מופיעה שגיאת אבטחה/חיבור לענן — ודא שתעודת האבטחה של נטפרי מותקנת ב-Windows.</div>
+            </div>
+          </details>
 
           <div id="onb-manual-panel" class="sub-box" style="display:none;">
             <div class="form-group">
@@ -1528,6 +1830,14 @@
       autoStartWindows: false,
       minimizeToTray: true,
       autoCloseAgentBrowser: false,
+      focusStealPolicy: "ask",
+      taskCompleteNotify: true,
+      agentBackgroundLaunch: true,
+      voiceHotkeyEnabled: true,
+      voiceHotkeyKey: "ctrl_double",
+      voiceSendDelayMs: 1500,
+      voiceHotkeyGlobal: true,
+      voiceCapturingKey: false,
       sysPrefLockUntil: 0,
       onboardingOpen: false,
       onboardingStep: "setup",
@@ -1539,7 +1849,8 @@
       onboardingTempHiddenForLogin: false,
       onboardingExtraLoginWatchAccId: "",
       onboardingSawLoginUrl: false,
-      appVersion: "2.0.2",
+      lastSplitTabsSig: "",
+      appVersion: "2.0.3",
       updateModalOpen: false,
       updateInfo: null,
       updatePollTimer: null,
@@ -1553,7 +1864,13 @@
       t.textContent = msg;
       t.classList.add("show");
       clearTimeout(window.__toastTimer);
-      window.__toastTimer = setTimeout(() => t.classList.remove("show"), 2400);
+      window.__toastTimer = setTimeout(() => t.classList.remove("show"), 4200);
+    }
+    if ($("toast")) {
+      $("toast").addEventListener("click", () => {
+        clearTimeout(window.__toastTimer);
+        $("toast").classList.remove("show");
+      });
     }
 
     function setTheme(dark) {
@@ -1631,10 +1948,12 @@
     function updateChatTopStrip() {
       const strip = $("chat-top-strip");
       const fta = $("floating-top-actions");
+      const globalAppBox = $("global-approvals-box");
       const hasApprovals = Boolean(state.lastPendingSig && state.lastPendingSig !== "[]" && state.lastPendingSig !== "");
       const showFloatActions = state.activeView === "chat" && !state.drawerOpen;
       if (fta) fta.style.display = showFloatActions ? "flex" : "none";
       if (strip) strip.classList.toggle("show", state.activeView === "chat" && (showFloatActions || hasApprovals));
+      if (globalAppBox) globalAppBox.style.display = (state.activeView !== "chat" && hasApprovals) ? "flex" : "none";
     }
 
     function applyDrawerState() {
@@ -1737,8 +2056,11 @@
       if (!badge) return;
       const targetId = accId || state.splitBrowserAccountId || state.activeAccountId || "";
       const acc = (state.accounts || []).find((a) => a.id === targetId);
-      if (acc && targetId && targetId !== state.activeAccountId) {
-        badge.textContent = "פרופיל: " + (acc.name || targetId);
+      const rawName = String((acc && (acc.name || acc.email)) || targetId || "").trim();
+      if (rawName) {
+        const ch = Array.from(rawName)[0] || "ג";
+        badge.textContent = ch.toUpperCase();
+        badge.title = "פרופיל: " + rawName;
         badge.style.display = "inline-flex";
       } else {
         badge.style.display = "none";
@@ -1778,6 +2100,87 @@
       }
       refreshState();
     };
+    function formatSplitTabLabel(tab) {
+      const title = String((tab && tab.title) || "").trim();
+      if (title) return title.length > 26 ? title.slice(0, 26) + "…" : title;
+      const raw = String((tab && tab.url) || "").trim();
+      if (raw) {
+        try {
+          const u = new URL(raw);
+          const host = (u.hostname || raw).replace(/^www\./i, "");
+          return host || "Google";
+        } catch (_e) {
+          return raw.slice(0, 24);
+        }
+      }
+      return "Google";
+    }
+    function getSplitTabFaviconUrl(rawUrl) {
+      const raw = String(rawUrl || "").trim();
+      if (!raw || raw.startsWith("about:")) return "";
+      try {
+        const u = new URL(raw);
+        if (u.protocol !== "http:" && u.protocol !== "https:") return "";
+        if (!u.hostname) return "";
+        return "https://www.google.com/s2/favicons?sz=32&domain=" + encodeURIComponent(u.hostname);
+      } catch (_e) {
+        return "";
+      }
+    }
+    function renderSplitTabs(st) {
+      const list = $("split-tabs-list") || $("split-tabs-strip");
+      if (!list) return;
+      const tabs = Array.isArray(st && st.tabs) ? st.tabs : [];
+      const activeTid = String((st && st.active_tab_id) || "");
+      const sig = tabs.map((t) => [t.tab_id, t.active ? "1" : "0", t.url || "", t.title || ""].join("|")).join(";;") + "#" + activeTid;
+      if (sig === state.lastSplitTabsSig) return;
+      state.lastSplitTabsSig = sig;
+      list.querySelectorAll(".split-tab-item").forEach((el) => el.remove());
+      const targetAcc = (st && st.account_id) || state.splitBrowserAccountId || state.activeAccountId || "";
+      tabs.forEach((tab) => {
+        const tid = String(tab.tab_id || "");
+        const item = document.createElement("div");
+        item.className = "split-tab-item" + ((tab.active || tid === activeTid) ? " active" : "");
+        item.title = String(tab.title || tab.url || "");
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "split-tab-close";
+        closeBtn.title = "סגור כרטיסייה";
+        closeBtn.textContent = "×";
+        closeBtn.addEventListener("click", async (ev) => {
+          ev.stopPropagation();
+          if (!window.pywebview?.api?.split_browser_tabs) return;
+          const res = await window.pywebview.api.split_browser_tabs("close_tab", tid, "", targetAcc);
+          state.lastSplitTabsSig = "";
+          if (res && res.closed_pane) {
+            toggleSplitBrowser(false);
+          } else {
+            setTimeout(refreshSplitBrowserMeta, 80);
+          }
+        });
+        const label = document.createElement("span");
+        label.className = "split-tab-title";
+        label.textContent = formatSplitTabLabel(tab);
+        const favUrl = getSplitTabFaviconUrl(tab.url || "");
+        item.addEventListener("click", async () => {
+          if (!window.pywebview?.api?.split_browser_tabs) return;
+          await window.pywebview.api.split_browser_tabs("switch_tab", tid, "", targetAcc);
+          state.lastSplitTabsSig = "";
+          setTimeout(refreshSplitBrowserMeta, 80);
+        });
+        item.appendChild(closeBtn);
+        item.appendChild(label);
+        if (favUrl) {
+          const fav = document.createElement("img");
+          fav.className = "split-tab-favicon";
+          fav.alt = "";
+          fav.src = favUrl;
+          fav.addEventListener("error", () => { fav.remove(); }, { once: true });
+          item.appendChild(fav);
+        }
+        list.appendChild(item);
+      });
+    }
     async function refreshSplitBrowserMeta() {
       if (!state.splitBrowserOpen || !window.pywebview?.api?.split_browser_state) return;
       try {
@@ -1786,6 +2189,9 @@
         if (st && st.success && st.url && $("split-browser-url") && document.activeElement !== $("split-browser-url")) {
           $("split-browser-url").value = st.url;
         }
+        if ($("btn-split-back")) $("btn-split-back").disabled = !(st && st.can_go_back);
+        if ($("btn-split-forward")) $("btn-split-forward").disabled = !(st && st.can_go_forward);
+        if (st && st.success) renderSplitTabs(st);
         if (state.onboardingTempHiddenForLogin && state.onboardingSubMode === "extra_login_only" && st && st.url) {
           const u = String(st.url || "");
           if (u.includes("accounts.google.com")) state.onboardingSawLoginUrl = true;
@@ -1859,13 +2265,20 @@
       }
     }
     async function toggleSplitBrowser(force, targetUrl = "", accountId = "") {
+      const wasOpen = Boolean(state.splitBrowserOpen);
       const next = force === undefined ? !state.splitBrowserOpen : Boolean(force);
       state.splitBrowserOpen = next;
+      if (next && !wasOpen && state.drawerOpen) {
+        state.drawerOpen = false;
+        localStorage.setItem("gc_drawer_open", "0");
+        applyDrawerState();
+      }
       if (next) {
         if (accountId) state.splitBrowserAccountId = accountId;
         else if (!state.splitBrowserAccountId) state.splitBrowserAccountId = state.activeAccountId || "";
       } else {
         state.splitBrowserAccountId = "";
+        state.lastSplitTabsSig = "";
         state.splitClosingOnCloudAuth = false;
         if (_cloudAuthPollTimer) { clearInterval(_cloudAuthPollTimer); _cloudAuthPollTimer = null; }
       }
@@ -2138,6 +2551,7 @@
     function applyTranslateThoughts(enabled, pushBackend = true) {
       state.translateThoughts = Boolean(enabled);
       localStorage.setItem("gc_translate_thoughts", state.translateThoughts ? "1" : "0");
+      if ($("sw-tr-thoughts")) $("sw-tr-thoughts").checked = state.translateThoughts;
       if ($("btn-tr-thoughts-on")) $("btn-tr-thoughts-on").classList.toggle("selected", state.translateThoughts);
       if ($("btn-tr-thoughts-off")) $("btn-tr-thoughts-off").classList.toggle("selected", !state.translateThoughts);
       if ($("sub-tr-thoughts")) {
@@ -2148,6 +2562,7 @@
       }
     }
     applyTranslateThoughts(state.translateThoughts, false);
+    if ($("sw-tr-thoughts")) $("sw-tr-thoughts").addEventListener("change", (e) => applyTranslateThoughts(Boolean(e.target.checked), true));
     if ($("btn-tr-thoughts-on")) $("btn-tr-thoughts-on").addEventListener("click", () => applyTranslateThoughts(true, true));
     if ($("btn-tr-thoughts-off")) $("btn-tr-thoughts-off").addEventListener("click", () => applyTranslateThoughts(false, true));
 
@@ -2477,48 +2892,63 @@
         if (typeof data.auto_start_windows === "boolean") state.autoStartWindows = data.auto_start_windows;
         if (typeof data.minimize_to_tray === "boolean") state.minimizeToTray = data.minimize_to_tray;
         if (typeof data.auto_close_agent_browser === "boolean") state.autoCloseAgentBrowser = data.auto_close_agent_browser;
+        if (typeof data.focus_steal_policy === "string" && ["ask", "allow", "block"].includes(data.focus_steal_policy)) state.focusStealPolicy = data.focus_steal_policy;
+        if (typeof data.task_complete_notify === "boolean") state.taskCompleteNotify = data.task_complete_notify;
+        if (typeof data.agent_background_launch === "boolean") state.agentBackgroundLaunch = data.agent_background_launch;
+        if (typeof data.voice_hotkey_enabled === "boolean") state.voiceHotkeyEnabled = data.voice_hotkey_enabled;
+        if (typeof data.voice_hotkey_key === "string" && data.voice_hotkey_key) state.voiceHotkeyKey = data.voice_hotkey_key;
+        if (typeof data.voice_send_delay_ms === "number") state.voiceSendDelayMs = data.voice_send_delay_ms;
+        if (typeof data.voice_hotkey_global === "boolean") state.voiceHotkeyGlobal = data.voice_hotkey_global;
       }
       syncGeneralSystemToggles();
+      syncVoiceHotkeyUi();
       if (data.needs_onboarding === true && !state.onboardingAutoTriggerDone && !state.onboardingOpen) {
         state.onboardingAutoTriggerDone = true;
         openOnboardingWizard("setup", "auto", state.activeAccountId || "default", "first", "login");
       }
 
       const isSafe = data.safety_mode === "safe";
-      $("toggle-safe").checked = isSafe;
-      $("toggle-full").checked = !isSafe;
-      $("lbl-perm-safe").classList.toggle("selected", isSafe);
-      $("lbl-perm-full").classList.toggle("selected", !isSafe);
-      $("sub-safe-mode").textContent = isSafe ? "פעיל (לפי כללי ההגדרות)" : "כבוי (מאפשר הכל גלובלית)";
+      if ($("toggle-safe")) $("toggle-safe").checked = isSafe;
+      if ($("toggle-full")) $("toggle-full").checked = !isSafe;
+      if ($("lbl-perm-safe")) $("lbl-perm-safe").classList.toggle("selected", isSafe);
+      if ($("lbl-perm-full")) $("lbl-perm-full").classList.toggle("selected", !isSafe);
+      if ($("sw-safe-mode")) $("sw-safe-mode").checked = isSafe;
+      if ($("sub-perm-summary")) $("sub-perm-summary").textContent = isSafe ? "מצב בטוח (לפי הכללים)" : "גישה מלאה (מצב בטוח כבוי)";
+      if ($("sub-safe-mode")) $("sub-safe-mode").textContent = isSafe ? "פעיל (לפי כללי ההגדרות)" : "כבוי (מאפשר הכל גלובלית)";
 
       const logsBox = $("logs-box");
       const logs = Array.isArray(data.logs) ? data.logs : [];
       if (!logs.length) {
         logsBox.innerHTML = '<div style="text-align:center;color:var(--text-muted);padding:6px;">אין רשומות ביומן</div>';
       } else {
-        logsBox.innerHTML = logs.slice(-40).reverse().map((line) => '<div class="log-entry">' + escapeHtml(line) + '</div>').join("");
+        logsBox.innerHTML = logs.slice(-40).reverse().map((line) => '<div class="log-entry">' + formatLogEntryHtml(line) + '</div>').join("");
       }
 
       const pending = Array.isArray(data.pending_confirmations) ? data.pending_confirmations : [];
       const pSig = JSON.stringify(pending);
       const chatAppBox = $("chat-approvals-box");
-      if (chatAppBox && pSig !== state.lastPendingSig) {
+      const globalAppBox = $("global-approvals-box");
+      if ((chatAppBox || globalAppBox) && pSig !== state.lastPendingSig) {
         state.lastPendingSig = pSig;
         if (!pending.length) {
-          chatAppBox.innerHTML = "";
-          chatAppBox.style.display = "none";
+          if (chatAppBox) { chatAppBox.innerHTML = ""; chatAppBox.style.display = "none"; }
+          if (globalAppBox) { globalAppBox.innerHTML = ""; globalAppBox.style.display = "none"; }
         } else {
-          chatAppBox.style.display = "flex";
-          chatAppBox.innerHTML = pending.map((c) => `
+          const cardsHtml = pending.map((c) => {
+            const titleTxt = c.title_he || (c.kind === "focus_steal" ? "נדרש אישור מעבר לחזית (פוקוס)" : "נדרש אישור פעולה במצב בטוח");
+            return `
             <div class="chat-approval-card">
-              <div class="chat-approval-title">נדרש אישור פעולה במצב בטוח</div>
+              <div class="chat-approval-title">${escapeHtml(titleTxt)}</div>
               <div class="chat-approval-desc">כלי: <bdi>${escapeHtml(c.tool_name)}</bdi>${c.hint ? ("\n" + escapeHtml(c.hint)) : ""}</div>
               <div class="chat-approval-actions">
                 <button type="button" class="chat-app-btn-ok" onclick="resolveConf('${escapeHtml(c.confirmation_id)}', true)">אשר פעולה</button>
                 <button type="button" class="chat-app-btn-no" onclick="resolveConf('${escapeHtml(c.confirmation_id)}', false)">דחה</button>
               </div>
             </div>
-          `).join("");
+          `;
+          }).join("");
+          if (chatAppBox) { chatAppBox.style.display = "flex"; chatAppBox.innerHTML = cardsHtml; }
+          if (globalAppBox) { globalAppBox.innerHTML = cardsHtml; }
         }
         updateChatTopStrip();
         setTimeout(() => syncDockedChatRect(true), 20);
@@ -2546,13 +2976,133 @@
       await apiPost("/ui/control", { action: "set_execution_state", state: state.executionState === "stopped" ? "running" : "stopped" });
       await refreshState();
     });
+    function _voiceKeyLabelHe(spec) {
+      const map = {
+        ctrl_double: "Ctrl פעמיים",
+        shift_double: "Shift פעמיים",
+        alt_double: "Alt פעמיים",
+        enter_double: "Enter פעמיים",
+        capslock_double: "CapsLock פעמיים",
+        f8_double: "F8 פעמיים",
+        f9_double: "F9 פעמיים",
+        pause_double: "Pause פעמיים",
+      };
+      if (map[spec]) return map[spec];
+      if (spec === "code:Enter" || spec === "code:NumpadEnter") return "Enter פעמיים";
+      if (String(spec || "").startsWith("code:")) return String(spec).slice(5) + " פעמיים";
+      return "Ctrl פעמיים";
+    }
+
+    function syncVoiceHotkeyUi() {
+      const en = state.voiceHotkeyEnabled !== false;
+      const key = String(state.voiceHotkeyKey || "ctrl_double");
+      const delayMs = Math.max(500, Math.min(4000, Number(state.voiceSendDelayMs) || 1500));
+      const glb = Boolean(state.voiceHotkeyGlobal);
+      if ($("sw-voice-enabled")) $("sw-voice-enabled").checked = en;
+      if ($("sw-voice-global")) $("sw-voice-global").checked = glb;
+      const selKey = $("voice-hotkey-key");
+      if (selKey) {
+        if (key.startsWith("code:") && !Array.from(selKey.options).some((o) => o.value === key)) {
+          const opt = document.createElement("option");
+          opt.value = key;
+          opt.textContent = _voiceKeyLabelHe(key);
+          selKey.appendChild(opt);
+        }
+        selKey.value = key;
+      }
+      const selDelay = $("voice-send-delay");
+      if (selDelay) {
+        const dStr = String(delayMs);
+        if (!Array.from(selDelay.options).some((o) => o.value === dStr)) {
+          const opt = document.createElement("option");
+          opt.value = dStr;
+          opt.textContent = (delayMs / 1000).toFixed(1) + " שניות";
+          selDelay.appendChild(opt);
+        }
+        selDelay.value = dStr;
+      }
+      if ($("sub-voice-hotkey")) {
+        if (!en) {
+          $("sub-voice-hotkey").textContent = "כבוי";
+        } else {
+          const sec = (delayMs / 1000).toFixed(delayMs % 1000 === 0 ? 0 : 1);
+          $("sub-voice-hotkey").textContent = _voiceKeyLabelHe(key) + " • המתנה " + sec + " שנ׳";
+        }
+      }
+    }
+
+    async function saveVoiceHotkeyPrefs(patch = {}, toastText = "") {
+      state.sysPrefLockUntil = Date.now() + 2600;
+      if (typeof patch.voice_hotkey_enabled === "boolean") state.voiceHotkeyEnabled = patch.voice_hotkey_enabled;
+      if (typeof patch.voice_hotkey_key === "string" && patch.voice_hotkey_key) state.voiceHotkeyKey = patch.voice_hotkey_key;
+      if (typeof patch.voice_send_delay_ms === "number") state.voiceSendDelayMs = patch.voice_send_delay_ms;
+      if (typeof patch.voice_hotkey_global === "boolean") state.voiceHotkeyGlobal = patch.voice_hotkey_global;
+      syncVoiceHotkeyUi();
+      const srvPatch = {
+        voice_hotkey_enabled: state.voiceHotkeyEnabled,
+        voice_hotkey_key: state.voiceHotkeyKey,
+        voice_send_delay_ms: state.voiceSendDelayMs,
+        voice_hotkey_global: state.voiceHotkeyGlobal,
+      };
+      const res = await apiPost("/ui/settings", { ...srvPatch, server_config: srvPatch });
+      if (res && res.success) {
+        if (toastText) showToast(toastText);
+      } else {
+        showToast("שגיאה בעדכון הגדרות ההפעלה הקולית");
+        await refreshState();
+      }
+    }
+
+    function formatLogEntryHtml(rawLine) {
+      const raw = String(rawLine ?? "").replace(/^[\s•●]+/, "").trim();
+      const tsMatch = raw.match(/^(\d{2}:\d{2}:\d{2})\s+(.*)$/);
+      const stamp = tsMatch ? tsMatch[1] : "";
+      const body = tsMatch ? tsMatch[2] : raw;
+      let mainPart = body;
+      let cmdTail = "";
+      if (/^(מבצע:|ממתין לאישור משתמש:)/.test(body)) {
+        const mParen = body.match(/^(.+?)\s+(\([^()]+\))$/);
+        if (mParen) {
+          mainPart = mParen[1];
+          cmdTail = mParen[2];
+        }
+      }
+      const tokenizePart = (text) => {
+        const re = /(https?:\/\/[^\s)]+|wss?:\/\/[^\s)]+|[A-Za-z]:\\[^\s)]+|\[[A-Za-z0-9_-]+\]|[A-Za-z_][A-Za-z0-9_./:=+-]*|`[^`]+`)/g;
+        let out = "";
+        let lastIdx = 0;
+        let m;
+        while ((m = re.exec(text)) !== null) {
+          const pre = text.slice(lastIdx, m.index);
+          if (pre) {
+            out += /[\u0590-\u05FF]/.test(pre) ? ('<span class="log-he">' + escapeHtml(pre) + '</span>') : escapeHtml(pre);
+          }
+          out += '<span class="log-cmd" dir="ltr">' + escapeHtml(m[0]) + '</span>';
+          lastIdx = re.lastIndex;
+        }
+        const rest = text.slice(lastIdx);
+        if (rest) {
+          out += /[\u0590-\u05FF]/.test(rest) ? ('<span class="log-he">' + escapeHtml(rest) + '</span>') : escapeHtml(rest);
+        }
+        return out;
+      };
+      let html = stamp ? ('<span class="log-time">' + escapeHtml(stamp) + '</span> ') : "";
+      html += tokenizePart(mainPart);
+      if (cmdTail) {
+        html += ' <span class="log-cmd" dir="ltr">' + escapeHtml(cmdTail) + '</span>';
+      }
+      return html;
+    }
+
     async function applySafetyModeToggle(targetMode) {
       const isSafe = targetMode === "safe";
-      $("toggle-safe").checked = isSafe;
-      $("toggle-full").checked = !isSafe;
-      $("lbl-perm-safe").classList.toggle("selected", isSafe);
-      $("lbl-perm-full").classList.toggle("selected", !isSafe);
-      $("sub-safe-mode").textContent = isSafe ? "פעיל (לפי כללי ההגדרות)" : "כבוי (מאפשר הכל גלובלית)";
+      if ($("toggle-safe")) $("toggle-safe").checked = isSafe;
+      if ($("toggle-full")) $("toggle-full").checked = !isSafe;
+      if ($("lbl-perm-safe")) $("lbl-perm-safe").classList.toggle("selected", isSafe);
+      if ($("lbl-perm-full")) $("lbl-perm-full").classList.toggle("selected", !isSafe);
+      if ($("sw-safe-mode")) $("sw-safe-mode").checked = isSafe;
+      if ($("sub-perm-summary")) $("sub-perm-summary").textContent = isSafe ? "מצב בטוח (לפי הכללים)" : "גישה מלאה (מצב בטוח כבוי)";
+      if ($("sub-safe-mode")) $("sub-safe-mode").textContent = isSafe ? "פעיל (לפי כללי ההגדרות)" : "כבוי (מאפשר הכל גלובלית)";
       const res = await apiPost("/ui/control", { action: "set_policy", mode: targetMode });
       if (res && res.success) {
         showToast(isSafe ? "עבר למצב בטוח (לפי הכללים השמורים)" : "עבר לגישה מלאה (כל הכלים מותרים)");
@@ -2560,12 +3110,204 @@
       await refreshState();
       if (state.activeView === "settings") await loadToolsAndSettings();
     }
-    $("toggle-safe").addEventListener("change", async (e) => {
+    if ($("toggle-safe")) $("toggle-safe").addEventListener("change", async (e) => {
       await applySafetyModeToggle(e.target.checked ? "safe" : "full_access");
     });
-    $("toggle-full").addEventListener("change", async (e) => {
+    if ($("toggle-full")) $("toggle-full").addEventListener("change", async (e) => {
       await applySafetyModeToggle(e.target.checked ? "full_access" : "safe");
     });
+    if ($("sw-safe-mode")) $("sw-safe-mode").addEventListener("change", async (e) => {
+      await applySafetyModeToggle(e.target.checked ? "safe" : "full_access");
+    });
+
+    // Drawer collapsible sections: Activity Log & More Settings
+    const setLogsExpanded = (open) => {
+      const card = $("drawer-logs-card");
+      const wrap = $("drawer-logs-wrap");
+      if (card) card.classList.toggle("open", open);
+      if (wrap) wrap.style.display = open ? "flex" : "none";
+      localStorage.setItem("gc_logs_card_open", open ? "1" : "0");
+    };
+    if ($("btn-toggle-logs-card")) {
+      $("btn-toggle-logs-card").addEventListener("click", () => {
+        const wrap = $("drawer-logs-wrap");
+        const isOpen = wrap && wrap.style.display !== "none";
+        setLogsExpanded(!isOpen);
+      });
+      setLogsExpanded(localStorage.getItem("gc_logs_card_open") !== "0");
+    }
+    if ($("btn-toggle-more-settings") && $("drawer-more-settings-card")) {
+      $("btn-toggle-more-settings").addEventListener("click", () => {
+        const card = $("drawer-more-settings-card");
+        const next = !card.classList.contains("open");
+        card.classList.toggle("open", next);
+        localStorage.setItem("gc_more_settings_open", next ? "1" : "0");
+      });
+      if (localStorage.getItem("gc_more_settings_open") === "1") {
+        $("drawer-more-settings-card").classList.add("open");
+      }
+    }
+    if ($("btn-edit-perm-drawer") && $("more-perm-editor")) {
+      $("btn-edit-perm-drawer").addEventListener("click", () => {
+        const ed = $("more-perm-editor");
+        const next = !ed.classList.contains("open");
+        ed.classList.toggle("open", next);
+        $("btn-edit-perm-drawer").classList.toggle("open", next);
+      });
+    }
+    if ($("btn-edit-voice-drawer") && $("more-voice-editor")) {
+      $("btn-edit-voice-drawer").addEventListener("click", () => {
+        const ed = $("more-voice-editor");
+        const next = !ed.classList.contains("open");
+        ed.classList.toggle("open", next);
+        $("btn-edit-voice-drawer").classList.toggle("open", next);
+      });
+    }
+    if ($("sw-voice-enabled")) {
+      $("sw-voice-enabled").addEventListener("change", (e) => {
+        const on = Boolean(e.target.checked);
+        saveVoiceHotkeyPrefs({ voice_hotkey_enabled: on }, on ? "הפעלה קולית בלחיצה כפולה הופעלה" : "הפעלה קולית כובתה");
+      });
+    }
+    if ($("voice-hotkey-key")) {
+      $("voice-hotkey-key").addEventListener("change", (e) => {
+        saveVoiceHotkeyPrefs({ voice_hotkey_key: e.target.value }, "מקש ההפעלה הקולית עודכן");
+      });
+    }
+    if ($("voice-send-delay")) {
+      $("voice-send-delay").addEventListener("change", (e) => {
+        const ms = Math.max(500, Math.min(4000, Number(e.target.value) || 1500));
+        saveVoiceHotkeyPrefs({ voice_send_delay_ms: ms }, "זמן ההמתנה לפני שליחה עודכן");
+      });
+    }
+    if ($("sw-voice-global")) {
+      $("sw-voice-global").addEventListener("change", (e) => {
+        const glb = Boolean(e.target.checked);
+        saveVoiceHotkeyPrefs({ voice_hotkey_global: glb }, glb ? "האזנה גלובלית להפעלה קולית הופעלה" : "ההאזנה הוגבלה לחלון האפליקציה");
+      });
+    }
+    if ($("btn-voice-capture-key")) {
+      $("btn-voice-capture-key").addEventListener("click", () => {
+        if (state.voiceCapturingKey) return;
+        state.voiceCapturingKey = true;
+        $("btn-voice-capture-key").textContent = "לחץ על מקש...";
+        showToast("לחץ כעת על המקש שברצונך להגדיר (Esc לביטול)");
+        const onCap = (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          window.removeEventListener("keydown", onCap, true);
+          state.voiceCapturingKey = false;
+          $("btn-voice-capture-key").textContent = "קבע מקש";
+          try { $("btn-voice-capture-key").blur(); } catch (_) {}
+          if (ev.key === "Escape") return;
+          let spec = "";
+          if (ev.key === "Control") spec = "ctrl_double";
+          else if (ev.key === "Shift") spec = "shift_double";
+          else if (ev.key === "Alt") spec = "alt_double";
+          else if (ev.key === "Enter" || ev.code === "Enter" || ev.code === "NumpadEnter") spec = "enter_double";
+          else if (ev.key === "CapsLock") spec = "capslock_double";
+          else if (ev.key === "F8") spec = "f8_double";
+          else if (ev.key === "F9") spec = "f9_double";
+          else if (ev.key === "Pause") spec = "pause_double";
+          else if (ev.code) spec = "code:" + ev.code;
+          if (spec) saveVoiceHotkeyPrefs({ voice_hotkey_key: spec }, "נקבע מקש חדש: " + _voiceKeyLabelHe(spec));
+        };
+        window.addEventListener("keydown", onCap, true);
+      });
+    }
+
+    // Manual drag-resize for Activity Log height
+    (() => {
+      const box = $("logs-box");
+      const handle = $("logs-resize-handle");
+      if (!box || !handle) return;
+      const savedH = Number(localStorage.getItem("gc_logs_box_height"));
+      if (Number.isFinite(savedH) && savedH >= 76 && savedH <= 520) {
+        box.style.height = savedH + "px";
+      }
+      let dragging = false, startY = 0, startH = 138;
+      handle.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        dragging = true;
+        startY = e.clientY;
+        startH = box.getBoundingClientRect().height || 138;
+        handle.classList.add("active");
+      });
+      window.addEventListener("mousemove", (e) => {
+        if (!dragging) return;
+        const nextH = Math.max(76, Math.min(520, Math.round(startH + (e.clientY - startY))));
+        box.style.height = nextH + "px";
+      });
+      window.addEventListener("mouseup", () => {
+        if (!dragging) return;
+        dragging = false;
+        handle.classList.remove("active");
+        const curH = Math.round(box.getBoundingClientRect().height || 138);
+        localStorage.setItem("gc_logs_box_height", String(curH));
+      });
+    })();
+
+    // Double-tap Voice Dictation listener when main UI shell has focus
+    (() => {
+      let cand = null, lastUp = 0, lastFire = 0;
+      const matchSpec = (ev, spec) => {
+        const k = String(ev.key || "");
+        const code = String(ev.code || "");
+        if (spec === "ctrl_double") return k === "Control" && !ev.shiftKey && !ev.altKey && !ev.metaKey;
+        if (spec === "shift_double") return k === "Shift" && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        if (spec === "alt_double") return k === "Alt" && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey;
+        if (spec === "enter_double") return (k === "Enter" || code === "Enter" || code === "NumpadEnter") && !ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey;
+        if (spec === "capslock_double") return (k === "CapsLock" || code === "CapsLock") && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        if (spec === "f8_double") return (k === "F8" || code === "F8") && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        if (spec === "f9_double") return (k === "F9" || code === "F9") && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        if (spec === "pause_double") return (k === "Pause" || code === "Pause") && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        if (spec.startsWith("code:")) {
+          const tgt = spec.slice(5);
+          if (tgt === "Enter" || tgt === "NumpadEnter") {
+            return (k === "Enter" || code === "Enter" || code === "NumpadEnter") && !ev.ctrlKey && !ev.shiftKey && !ev.altKey && !ev.metaKey;
+          }
+          return (code === tgt || k.toLowerCase() === tgt.toLowerCase()) && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+        }
+        return false;
+      };
+      const reset = () => { cand = null; lastUp = 0; };
+      window.addEventListener("blur", reset, true);
+      window.addEventListener("keydown", (ev) => {
+        if (!ev.isTrusted || state.voiceCapturingKey || !state.voiceHotkeyEnabled || ev.repeat || ev.isComposing) return;
+        if (matchSpec(ev, String(state.voiceHotkeyKey || "ctrl_double"))) {
+          cand = { downAt: Date.now(), tainted: false };
+        } else {
+          if (cand) cand.tainted = true;
+          lastUp = 0;
+        }
+      }, true);
+      window.addEventListener("keyup", (ev) => {
+        if (!ev.isTrusted || state.voiceCapturingKey || !state.voiceHotkeyEnabled || !cand) return;
+        const spec = String(state.voiceHotkeyKey || "ctrl_double");
+        const now = Date.now();
+        const okKey = (spec === "ctrl_double" && ev.key === "Control")
+          || (spec === "shift_double" && ev.key === "Shift")
+          || (spec === "alt_double" && ev.key === "Alt")
+          || (spec === "enter_double" && (ev.key === "Enter" || ev.code === "Enter" || ev.code === "NumpadEnter"))
+          || matchSpec(ev, spec);
+        if (!okKey) return;
+        if (!cand.tainted && (now - cand.downAt) <= 420) {
+          if (lastUp && (now - lastUp) >= 40 && (now - lastUp) <= 480 && (now - lastFire) >= 650) {
+            lastUp = 0;
+            lastFire = now;
+            cand = null;
+            if (window.pywebview?.api?.trigger_voice_dictation) {
+              window.pywebview.api.trigger_voice_dictation().catch(() => {});
+            }
+          } else {
+            lastUp = now;
+            cand = null;
+          }
+        } else {
+          reset();
+        }
+      }, true);
+    })();
     $("btn-clear-logs").addEventListener("click", async () => {
       await apiPost("/ui/control", { action: "clear_logs" });
       await refreshState();
@@ -2586,7 +3328,7 @@
     $("btn-fullscreen").addEventListener("click", () => { if (window.pywebview?.api?.toggle_fullscreen) window.pywebview.api.toggle_fullscreen(); });
     if ($("topbar")) {
       $("topbar").addEventListener("dblclick", (e) => {
-        if (e.target && e.target.closest && e.target.closest(".win-btn")) return;
+        if (e.target && e.target.closest && e.target.closest("button, .win-btn, .top-bare-icon-btn")) return;
         if (window.pywebview?.api?.toggle_fullscreen) window.pywebview.api.toggle_fullscreen();
       });
     }
@@ -2611,16 +3353,40 @@
       $("btn-view-menu").addEventListener("click", (e) => { e.stopPropagation(); $("view-popover")?.classList.toggle("open"); });
       document.addEventListener("click", (e) => { if ($("view-menu-wrap") && !$("view-menu-wrap").contains(e.target)) $("view-popover")?.classList.remove("open"); });
     }
-    const _closeSplitWithOnboarding = () => {
+    const _hideSplitWithOnboarding = () => {
+      toggleSplitBrowser(false);
+      if (state.onboardingTempHiddenForLogin) returnFromLoginToOnboarding();
+    };
+    const _closeSplitWithOnboarding = async () => {
+      const targetAcc = state.splitBrowserAccountId || state.activeAccountId || "";
+      if (window.pywebview?.api?.split_browser_tabs) {
+        try {
+          await window.pywebview.api.split_browser_tabs("close_all", "", "", targetAcc);
+        } catch (e) {}
+      }
+      state.lastSplitTabsSig = "";
+      if ($("split-browser-url")) $("split-browser-url").value = "";
+      const list = $("split-tabs-list") || $("split-tabs-strip");
+      if (list) list.querySelectorAll(".split-tab-item").forEach((n) => n.remove());
       toggleSplitBrowser(false);
       if (state.onboardingTempHiddenForLogin) returnFromLoginToOnboarding();
     };
     if ($("btn-split-close")) $("btn-split-close").addEventListener("click", _closeSplitWithOnboarding);
-    if ($("btn-split-stop")) $("btn-split-stop").addEventListener("click", _closeSplitWithOnboarding);
+    if ($("btn-split-stop")) $("btn-split-stop").addEventListener("click", _hideSplitWithOnboarding);
     const _reopenAgentBrowser = () => {
       state.splitClosingOnCloudAuth = false;
       toggleSplitBrowser(true, state.agentBrowserUrl || "", state.agentBrowserAccountId || state.activeAccountId || "");
     };
+    const _toggleDefaultBrowser = () => {
+      if (state.splitBrowserOpen) {
+        toggleSplitBrowser(false);
+      } else {
+        state.splitClosingOnCloudAuth = false;
+        toggleSplitBrowser(true, "", state.activeAccountId || "");
+      }
+    };
+    if ($("btn-open-browser")) $("btn-open-browser").addEventListener("click", _toggleDefaultBrowser);
+    if ($("btn-open-browser-float")) $("btn-open-browser-float").addEventListener("click", _toggleDefaultBrowser);
     if ($("btn-show-agent-browser")) $("btn-show-agent-browser").addEventListener("click", _reopenAgentBrowser);
     if ($("btn-show-agent-browser-float")) $("btn-show-agent-browser-float").addEventListener("click", _reopenAgentBrowser);
     if ($("btn-split-reload")) $("btn-split-reload").addEventListener("click", async () => {
@@ -2633,6 +3399,26 @@
       if (window.pywebview?.api?.split_browser_nav) {
         await window.pywebview.api.split_browser_nav("back", "", state.splitBrowserAccountId || state.activeAccountId || "");
         setTimeout(refreshSplitBrowserMeta, 150);
+      }
+    });
+    if ($("btn-split-forward")) $("btn-split-forward").addEventListener("click", async () => {
+      if (window.pywebview?.api?.split_browser_nav) {
+        await window.pywebview.api.split_browser_nav("forward", "", state.splitBrowserAccountId || state.activeAccountId || "");
+        setTimeout(refreshSplitBrowserMeta, 150);
+      }
+    });
+    if ($("btn-split-home")) $("btn-split-home").addEventListener("click", async () => {
+      if (window.pywebview?.api?.split_browser_nav) {
+        await window.pywebview.api.split_browser_nav("navigate", "https://www.google.com", state.splitBrowserAccountId || state.activeAccountId || "");
+        setTimeout(refreshSplitBrowserMeta, 150);
+      }
+    });
+    if ($("btn-split-new-tab")) $("btn-split-new-tab").addEventListener("click", async () => {
+      if (window.pywebview?.api?.split_browser_tabs) {
+        const acc = state.splitBrowserAccountId || state.activeAccountId || "";
+        await window.pywebview.api.split_browser_tabs("new_tab", "", "https://www.google.com", acc);
+        state.lastSplitTabsSig = "";
+        setTimeout(refreshSplitBrowserMeta, 140);
       }
     });
     if ($("split-browser-url")) {
@@ -2695,7 +3481,7 @@
       }
       if (st === "connected") {
         title.textContent = "מצב חיבור לענן: מחובר ישירות ופעיל";
-        sub.textContent = "מחובר לשרת " + (cld.server_url || "") + " • פקודות שבוצעו: " + (cld.commands_executed || 0);
+        sub.textContent = "מחובר לשרת " + (cld.server_url || "");
         badge.textContent = cld.transport === "http_poll" ? "HTTP Sync" : "WebSocket ישיר";
         badge.className = "tag-pill ok";
       } else if (st === "needs_auth") {
@@ -2758,13 +3544,18 @@
       $("cfg-studio-url").value = state.serverConfig.studio_url || "";
       if ($("cloud-studio-url") && document.activeElement !== $("cloud-studio-url")) $("cloud-studio-url").value = state.serverConfig.studio_url || "";
       $("cfg-workspace").value = state.serverConfig.workspace_dir || "";
+      if ($("tools-workspace-input") && document.activeElement !== $("tools-workspace-input")) $("tools-workspace-input").value = state.serverConfig.workspace_dir || "";
       $("cfg-timeout").value = state.serverConfig.default_exec_timeout ?? 30;
       $("cfg-max-chars").value = state.serverConfig.max_output_chars ?? 30000;
       $("cfg-allow-outside").value = String(state.serverConfig.allow_outside_workspace !== false);
+      if ($("tools-allow-outside")) $("tools-allow-outside").value = String(state.serverConfig.allow_outside_workspace !== false);
       $("cfg-require-auth").value = String(state.serverConfig.require_auth !== false);
       if (typeof state.serverConfig.auto_start_windows === "boolean") state.autoStartWindows = state.serverConfig.auto_start_windows;
       if (typeof state.serverConfig.minimize_to_tray === "boolean") state.minimizeToTray = state.serverConfig.minimize_to_tray;
       if (typeof state.serverConfig.auto_close_agent_browser === "boolean") state.autoCloseAgentBrowser = state.serverConfig.auto_close_agent_browser;
+      if (typeof state.serverConfig.focus_steal_policy === "string" && ["ask", "allow", "block"].includes(state.serverConfig.focus_steal_policy)) state.focusStealPolicy = state.serverConfig.focus_steal_policy;
+      if (typeof state.serverConfig.task_complete_notify === "boolean") state.taskCompleteNotify = state.serverConfig.task_complete_notify;
+      if (typeof state.serverConfig.agent_background_launch === "boolean") state.agentBackgroundLaunch = state.serverConfig.agent_background_launch;
       syncGeneralSystemToggles();
 
       const drv = state.driverConfig || {};
@@ -2813,8 +3604,32 @@
       }
     }
 
+    function syncStaticTopPermCards(q) {
+      const cardData = [
+        {
+          id: "perm-card-workspace",
+          key: "workspace",
+          text: "הגבלת גישה לתיקייה וקבצים תיקיית עבודה מותרת גישה לקבצים מחוץ לתיקייה workspace",
+        },
+        {
+          id: "perm-card-focus-notify",
+          key: "focus_notify",
+          text: "פוקוס חלונות רקע והתראות סיום אישור גניבת פוקוס פתיחת חלונות הסוכן ברקע תמיד התראת חלון windows בסיום משימה background launch focus notify",
+        },
+      ];
+      cardData.forEach((c) => {
+        const el = $(c.id);
+        if (!el) return;
+        const match = !q || c.text.toLowerCase().includes(q);
+        el.style.display = match ? "" : "none";
+        const isOpen = Boolean(q && match) || Boolean(state.expandedPermCats[c.key]);
+        el.classList.toggle("open", isOpen);
+      });
+    }
+
     function renderToolsList() {
       const q = ($("tool-search")?.value || "").trim().toLowerCase();
+      syncStaticTopPermCards(q);
       const cats = state.permissionCategories || [];
       const wrap = $("tools-list");
       if (!wrap) return;
@@ -2874,7 +3689,7 @@
                 </select>
               </div>
             </div>
-            <div class="perm-sub-list">${subRowsHtml}</div>
+            <div class="perm-sub-wrap"><div class="perm-sub-list">${subRowsHtml}</div></div>
           </div>
         `;
       }).filter(Boolean).join("");
@@ -2923,6 +3738,102 @@
       renderToolsList();
       await persistToolRulesQuick("כל ההרשאות הוגדרו כמותרות");
     });
+    async function saveWorkspaceRestriction(showConfirmToast = true) {
+      const wsDir = ($("tools-workspace-input") ? $("tools-workspace-input").value : $("cfg-workspace").value).trim();
+      const allowOut = ($("tools-allow-outside") ? $("tools-allow-outside").value : $("cfg-allow-outside").value) === "true";
+      if ($("cfg-workspace")) $("cfg-workspace").value = wsDir;
+      if ($("tools-workspace-input")) $("tools-workspace-input").value = wsDir;
+      if ($("cfg-allow-outside")) $("cfg-allow-outside").value = String(allowOut);
+      if ($("tools-allow-outside")) $("tools-allow-outside").value = String(allowOut);
+      const res = await apiPost("/ui/settings", {
+        server_config: {
+          workspace_dir: wsDir,
+          allow_outside_workspace: allowOut,
+        },
+      });
+      if (res && res.success) {
+        await Promise.all([refreshState(), loadToolsAndSettings()]);
+        if (showConfirmToast) showToast(wsDir ? (allowOut ? "תיקיית העבודה נשמרה (גישה גם מחוצה לה)" : "גישת הקבצים הוגבלה לתיקייה שנבחרה") : "הגדרת תיקיית העבודה עודכנה");
+      } else if (showConfirmToast) {
+        showToast("שגיאה בשמירת הגבלת התיקייה: " + (res?.error || "לא ידוע"));
+      }
+    }
+    if ($("tools-workspace-input") && $("cfg-workspace")) {
+      $("tools-workspace-input").addEventListener("input", () => { $("cfg-workspace").value = $("tools-workspace-input").value; });
+      $("cfg-workspace").addEventListener("input", () => { $("tools-workspace-input").value = $("cfg-workspace").value; });
+    }
+    function _expandWorkspaceCardOnRestrict(val) {
+      if (String(val) === "false") {
+        state.expandedPermCats.workspace = true;
+        const wsCard = $("perm-card-workspace");
+        if (wsCard) wsCard.classList.add("open");
+      }
+    }
+    if ($("tools-allow-outside") && $("cfg-allow-outside")) {
+      $("tools-allow-outside").addEventListener("change", () => {
+        const val = $("tools-allow-outside").value;
+        $("cfg-allow-outside").value = val;
+        _expandWorkspaceCardOnRestrict(val);
+        syncGeneralSystemToggles();
+      });
+      $("cfg-allow-outside").addEventListener("change", () => {
+        const val = $("cfg-allow-outside").value;
+        $("tools-allow-outside").value = val;
+        _expandWorkspaceCardOnRestrict(val);
+        syncGeneralSystemToggles();
+      });
+    }
+    if ($("tools-allow-outside-quick")) {
+      $("tools-allow-outside-quick").addEventListener("change", async () => {
+        const val = $("tools-allow-outside-quick").value;
+        if ($("tools-allow-outside")) $("tools-allow-outside").value = val;
+        if ($("cfg-allow-outside")) $("cfg-allow-outside").value = val;
+        _expandWorkspaceCardOnRestrict(val);
+        syncGeneralSystemToggles();
+        await saveWorkspaceRestriction(true);
+      });
+    }
+    if ($("tools-focus-policy-quick")) {
+      $("tools-focus-policy-quick").addEventListener("change", async () => {
+        await applyFocusStealPolicy($("tools-focus-policy-quick").value);
+      });
+    }
+    document.querySelectorAll("[data-toggle-static-card]").forEach((el) => {
+      el.addEventListener("click", (ev) => {
+        if (ev.target.closest("select, input, button:not(.perm-sub-toggle)")) return;
+        if (ev.currentTarget.classList.contains("perm-cat-head") && ev.target.closest("[data-stop-toggle]") && !ev.target.closest(".perm-sub-toggle")) return;
+        ev.stopPropagation();
+        const cardId = el.dataset.toggleStaticCard;
+        const cardEl = $(cardId);
+        if (!cardEl) return;
+        const key = cardEl.dataset.staticCard || cardId;
+        state.expandedPermCats[key] = !state.expandedPermCats[key];
+        cardEl.classList.toggle("open", Boolean(state.expandedPermCats[key]));
+      });
+    });
+    if ($("btn-pick-workspace")) {
+      $("btn-pick-workspace").addEventListener("click", async () => {
+        if (!window.pywebview?.api?.pick_workspace_folder) {
+          showToast("בחירת תיקייה זמינה באפליקציית שולחן העבודה");
+          return;
+        }
+        const cur = ($("tools-workspace-input")?.value || $("cfg-workspace")?.value || "").trim();
+        const res = await window.pywebview.api.pick_workspace_folder(cur);
+        if (res && res.success && res.path) {
+          if ($("tools-workspace-input")) $("tools-workspace-input").value = res.path;
+          if ($("cfg-workspace")) $("cfg-workspace").value = res.path;
+          if ($("tools-allow-outside") && res.path) $("tools-allow-outside").value = "false";
+          if ($("cfg-allow-outside") && res.path) $("cfg-allow-outside").value = "false";
+          await saveWorkspaceRestriction(true);
+        } else if (res && !res.cancelled && res.error) {
+          showToast("שגיאה בבחירת תיקייה: " + res.error);
+        }
+      });
+    }
+    if ($("btn-apply-workspace-rule")) {
+      $("btn-apply-workspace-rule").addEventListener("click", () => saveWorkspaceRestriction(true));
+    }
+
     $("btn-ask-mutating").addEventListener("click", async () => {
       (state.permissionCategories || []).forEach((c) => (c.items || []).forEach((it) => {
         const def = it.safe_default || "ask";
@@ -2943,6 +3854,9 @@
         auto_start_windows: state.autoStartWindows,
         minimize_to_tray: state.minimizeToTray,
         auto_close_agent_browser: state.autoCloseAgentBrowser,
+        focus_steal_policy: state.focusStealPolicy,
+        task_complete_notify: state.taskCompleteNotify,
+        agent_background_launch: state.agentBackgroundLaunch,
         server_config: {
           studio_url: ($("cloud-studio-url") && $("cloud-studio-url").value.trim()) ? $("cloud-studio-url").value.trim() : $("cfg-studio-url").value.trim(),
           workspace_dir: $("cfg-workspace").value.trim(),
@@ -2982,6 +3896,25 @@
       if ($("set-tray-off")) $("set-tray-off").classList.toggle("selected", !state.minimizeToTray);
       if ($("set-autoclose-browser-on")) $("set-autoclose-browser-on").classList.toggle("selected", Boolean(state.autoCloseAgentBrowser));
       if ($("set-autoclose-browser-off")) $("set-autoclose-browser-off").classList.toggle("selected", !state.autoCloseAgentBrowser);
+      const abg = state.agentBackgroundLaunch !== false;
+      if ($("set-bg-launch-on")) $("set-bg-launch-on").classList.toggle("active-allowed", abg);
+      if ($("set-bg-launch-off")) $("set-bg-launch-off").classList.toggle("active-disabled", !abg);
+      const tn = state.taskCompleteNotify !== false;
+      if ($("set-task-notify-on")) $("set-task-notify-on").classList.toggle("active-allowed", tn);
+      if ($("set-task-notify-off")) $("set-task-notify-off").classList.toggle("active-disabled", !tn);
+      const fp = ["ask", "allow", "block"].includes(state.focusStealPolicy) ? state.focusStealPolicy : "ask";
+      if ($("set-focus-ask")) $("set-focus-ask").classList.toggle("active-ask", fp === "ask");
+      if ($("set-focus-allow")) $("set-focus-allow").classList.toggle("active-allowed", fp === "allow");
+      if ($("set-focus-block")) $("set-focus-block").classList.toggle("active-disabled", fp === "block");
+      if ($("tools-focus-policy-quick")) {
+        $("tools-focus-policy-quick").value = fp;
+        $("tools-focus-policy-quick").className = "perm-select " + (fp === "allow" ? "st-allowed" : (fp === "block" ? "st-disabled" : "st-ask"));
+      }
+      if ($("tools-allow-outside") && $("tools-allow-outside-quick")) {
+        const allowOut = $("tools-allow-outside").value === "true";
+        $("tools-allow-outside-quick").value = String(allowOut);
+        $("tools-allow-outside-quick").className = "perm-select " + (allowOut ? "st-allowed" : "st-ask");
+      }
     }
 
     async function applySystemPrefToggle(key, enabled) {
@@ -3013,8 +3946,60 @@
     if ($("set-autostart-off")) $("set-autostart-off").addEventListener("click", () => applySystemPrefToggle("auto_start_windows", false));
     if ($("set-tray-on")) $("set-tray-on").addEventListener("click", () => applySystemPrefToggle("minimize_to_tray", true));
     if ($("set-tray-off")) $("set-tray-off").addEventListener("click", () => applySystemPrefToggle("minimize_to_tray", false));
+    async function applyFocusStealPolicy(mode) {
+      const fp = ["ask", "allow", "block"].includes(mode) ? mode : "ask";
+      state.sysPrefLockUntil = Date.now() + 2600;
+      state.focusStealPolicy = fp;
+      syncGeneralSystemToggles();
+      const res = await apiPost("/ui/settings", { focus_steal_policy: fp, server_config: { focus_steal_policy: fp } });
+      if (res && res.success) {
+        state.focusStealPolicy = res.server_config?.focus_steal_policy || fp;
+        syncGeneralSystemToggles();
+        showToast(fp === "ask" ? "ישאל בחלון Windows לפני גניבת פוקוס" : (fp === "allow" ? "גניבת פוקוס מאושרת ללא שאלה" : "גניבת פוקוס חסומה — עבודה ברקע בלבד"));
+      } else {
+        showToast("שגיאה בעדכון מדיניות הפוקוס: " + (res?.error || "לא ידוע"));
+        await refreshState();
+      }
+    }
+    async function applyTaskNotifyToggle(enabled) {
+      const b = Boolean(enabled);
+      state.sysPrefLockUntil = Date.now() + 2600;
+      state.taskCompleteNotify = b;
+      syncGeneralSystemToggles();
+      const res = await apiPost("/ui/settings", { task_complete_notify: b, server_config: { task_complete_notify: b } });
+      if (res && res.success) {
+        state.taskCompleteNotify = Boolean(res.server_config?.task_complete_notify ?? b);
+        syncGeneralSystemToggles();
+        showToast(state.taskCompleteNotify ? "התראת חלון Windows בסיום משימה הופעלה" : "התראת סיום משימה כובתה");
+      } else {
+        showToast("שגיאה בעדכון ההגדרה: " + (res?.error || "לא ידוע"));
+        await refreshState();
+      }
+    }
     if ($("set-autoclose-browser-on")) $("set-autoclose-browser-on").addEventListener("click", () => applySystemPrefToggle("auto_close_agent_browser", true));
     if ($("set-autoclose-browser-off")) $("set-autoclose-browser-off").addEventListener("click", () => applySystemPrefToggle("auto_close_agent_browser", false));
+    if ($("set-task-notify-on")) $("set-task-notify-on").addEventListener("click", () => applyTaskNotifyToggle(true));
+    if ($("set-task-notify-off")) $("set-task-notify-off").addEventListener("click", () => applyTaskNotifyToggle(false));
+    async function applyAgentBgLaunchToggle(enabled) {
+      const b = Boolean(enabled);
+      state.sysPrefLockUntil = Date.now() + 2600;
+      state.agentBackgroundLaunch = b;
+      syncGeneralSystemToggles();
+      const res = await apiPost("/ui/settings", { agent_background_launch: b, server_config: { agent_background_launch: b } });
+      if (res && res.success) {
+        state.agentBackgroundLaunch = Boolean(res.server_config?.agent_background_launch ?? b);
+        syncGeneralSystemToggles();
+        showToast(state.agentBackgroundLaunch ? "חלונות הסוכן ייפתחו מעתה ברקע ללא גניבת פוקוס" : "פתיחת חלונות ברקע כובתה — תפעל לפי מדיניות הפוקוס");
+      } else {
+        showToast("שגיאה בעדכון ההגדרה: " + (res?.error || "לא ידוע"));
+        await refreshState();
+      }
+    }
+    if ($("set-bg-launch-on")) $("set-bg-launch-on").addEventListener("click", () => applyAgentBgLaunchToggle(true));
+    if ($("set-bg-launch-off")) $("set-bg-launch-off").addEventListener("click", () => applyAgentBgLaunchToggle(false));
+    if ($("set-focus-ask")) $("set-focus-ask").addEventListener("click", () => applyFocusStealPolicy("ask"));
+    if ($("set-focus-allow")) $("set-focus-allow").addEventListener("click", () => applyFocusStealPolicy("allow"));
+    if ($("set-focus-block")) $("set-focus-block").addEventListener("click", () => applyFocusStealPolicy("block"));
 
     if ($("cloud-studio-url") && $("cfg-studio-url")) {
       $("cloud-studio-url").addEventListener("input", () => { $("cfg-studio-url").value = $("cloud-studio-url").value; });
@@ -4133,6 +5118,32 @@
       });
     }
 
+    if ($("btn-copy-netfree-agent-prompt")) {
+      $("btn-copy-netfree-agent-prompt").addEventListener("click", async (e) => {
+        const promptTxt = "הפוך בבקשה את הפרויקט מפרטי לציבורי, פרסם אותו כדי שיהיה זמין לבדיקה חיצונית, ותן לי את כתובת התצוגה המקדימה ואת הכתובת הקבועה שמתקבלת לאחר הפרסום.";
+        await copyTextSafe(promptTxt);
+        flashCopiedButton(e.currentTarget);
+        showToast("נוסח הבקשה לסוכן הועתק ללוח");
+      });
+    }
+
+    if ($("btn-copy-netfree-msg")) {
+      $("btn-copy-netfree-msg").addEventListener("click", async (e) => {
+        const list = Array.isArray(state.accounts) ? state.accounts : [];
+        const acc = list.find((a) => a.id === (state.onboardingTargetAccountId || state.activeAccountId)) || {};
+        const studioUrl = ($("onb-manual-studio-url")?.value || acc.studio_url || state.serverConfig?.studio_url || "").trim();
+        const cloudUrl = ($("onb-manual-cloud-url")?.value || acc.cloud_server_url || state.cloud?.server_url || "").trim();
+        const lines = [
+          "שלום רב, מצורפים הקישור הקבוע וקישור התצוגה המקדימה של פרויקט אישי שהקמתי בגוגל AI סטודיו. הפרויקט משמש אך ורק כגשר חיבור מקומי עבור תוכנה שמאפשרת לסוכן להריץ פקודות טכניות במחשב האישי שלי. אין באתר תוכן חיצוני או תכנים בעייתיים, אלא תשתית טכנית פרטית לעבודה בלבד. הפכתי את האפליקציה לזמינה לבדיקה",
+        ];
+        if (cloudUrl) lines.push("הקישור הקבוע: " + cloudUrl);
+        if (studioUrl) lines.push("קישור התצוגה המקדימה: " + studioUrl);
+        await copyTextSafe(lines.join("\n"));
+        flashCopiedButton(e.currentTarget);
+        showToast("נוסח הפנייה לנטפרי הועתק ללוח");
+      });
+    }
+
     if ($("btn-onb-manual-login")) {
       $("btn-onb-manual-login").addEventListener("click", async () => {
         await openSplitLogin(state.onboardingTargetAccountId || "default", "manual_login");
@@ -4239,7 +5250,7 @@
       if (!info) return;
       state.updateInfo = info;
       state.updateModalOpen = true;
-      const cur = info.current_version || state.appVersion || "2.0.2";
+      const cur = info.current_version || state.appVersion || "2.0.3";
       const lat = info.latest_version || cur;
       if ($("upd-curr-ver")) $("upd-curr-ver").textContent = "v" + cur;
       if ($("upd-new-ver")) $("upd-new-ver").textContent = "v" + lat;
