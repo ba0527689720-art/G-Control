@@ -28,12 +28,15 @@ from .accounts import AccountPoolManager
 from .backup_hook import BackupHook
 from .chat_bridge import StudioChatBridge
 from .cloud_relay import CloudRelayManager, normalize_server_url
-from .config import APP_VERSION, ServerConfig, get_app_base_dir, load_config, resolve_app_asset, save_config, set_windows_autostart
+from .config import APP_VERSION, ServerConfig, configure_system_ssl, get_app_base_dir, load_config, resolve_app_asset, save_config, set_windows_autostart
+from .container_sync import ContainerSyncMonitor
 from .updater import UpdateManager
+
+configure_system_ssl()
 from .cua_adapter import CUA_TOOLS, CuaDriverAdapter
 from .env_tools import LocalEnvironmentToolset
 from .interactions_agent import InteractionsAgentLoop
-from .policy import Decision, MUTATING_ENV_TOOLS, READ_ONLY_TOOLS, PolicyEngine
+from .policy import Decision, MUTATING_ENV_TOOLS, READ_ONLY_TOOLS, PolicyEngine, detect_focus_steal
 from .triggers import TriggerManager
 
 
@@ -139,6 +142,8 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "undo_file_edit", "category": "קבצים וטרמינל", "description": "שחזור קובץ לגרסה הקודמת מתוך הגיבוי האוטומטי", "mutating": True},
 
     # --- תצפית וחלונות ---
+    {"name": "apps", "category": "תצפית וחלונות", "description": "רשימת אפליקציות עם חלונות גלויים, בחירה או הפעלה של אפליקציה (Packed v0.82+)", "mutating": False},
+    {"name": "computer", "category": "שליטת מחשב", "description": "תצפית חיה (WGC) וביצוע עד 12 פעולות בחלון הנבחר עם view חד-פעמי (Packed v0.82+)", "mutating": True},
     {"name": "list_apps", "category": "תצפית וחלונות", "description": "רשימת אפליקציות מותקנות ורצות במערכת ההפעלה", "mutating": False},
     {"name": "list_windows", "category": "תצפית וחלונות", "description": "רשימת כל החלונות הפתוחים על המסך עם מיקום ומזהים", "mutating": False},
     {"name": "get_window_state", "category": "תצפית וחלונות", "description": "קריאת עץ הנגישות (UIA/AX) ואופציונלית צילום חלון", "mutating": False},
@@ -149,7 +154,6 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "get_cursor_position", "category": "תצפית וחלונות", "description": "קבלת מיקום סמן העכבר הנוכחי על המסך", "mutating": False},
     {"name": "debug_window_info", "category": "תצפית וחלונות", "description": "מידע אבחוני מפורט על חלונות של תהליך", "mutating": False},
     {"name": "parse_visual_regions", "category": "תצפית וחלונות", "description": "זיהוי וניתוח אזורי טקסט ואייקונים מתוך לכידת מסך", "mutating": False},
-    {"name": "get_accessibility_tree", "category": "תצפית וחלונות", "description": "קריאת עץ נגישות מדור קודם לתאימות לאחור", "mutating": False},
     {"name": "screenshot", "category": "תצפית וחלונות", "description": "לכידת תמונת מסך של שולחן העבודה (תאימות גשר)", "mutating": False},
     {"name": "inspect_ui", "category": "תצפית וחלונות", "description": "סריקת ממשק משתמש של חלונות פתוחים (תאימות גשר)", "mutating": False},
 
@@ -182,6 +186,7 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "wait", "category": "שליטת מחשב", "description": "המתנה מבוקרת ורענון תצפית מסך", "mutating": False},
 
     # --- דפדפן וכרום (CDP) ---
+    {"name": "browser", "category": "דפדפן וכרום", "description": "ממשק דפדפן מאוחד (Packed v0.82+) המריץ כלי CDP לפי שם פעולה", "mutating": True},
     {"name": "get_browser_state", "category": "דפדפן וכרום", "description": "קריאת מצב הדפדפן, כרטיסיות ומבנה הדף הפעיל", "mutating": False},
     {"name": "browser_prepare", "category": "דפדפן וכרום", "description": "חיבור כלי השליטה לכרום או דפדפן פעיל", "mutating": True},
     {"name": "browser_navigate", "category": "דפדפן וכרום", "description": "ניווט לכתובת URL בכרטיסיית דפדפן מקושרת", "mutating": True},
@@ -202,10 +207,10 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "get_agent_cursor_state", "category": "סמן והקלטה", "description": "קבלת מצב, מיקום ועיצוב סמן הסוכן", "mutating": False},
     {"name": "set_agent_cursor_theme", "category": "סמן והקלטה", "description": "בחירת ערכת נושא לסמן הסוכן", "mutating": False},
     {"name": "set_agent_cursor_badge", "category": "סמן והקלטה", "description": "הצגת תווית טקסט מתחת לסמן הסוכן", "mutating": False},
+    {"name": "recording", "category": "סמן והקלטה", "description": "ממשק הקלטה מאוחד (Packed v0.82+) להפעלה, עצירה ובדיקת סטטוס", "mutating": True},
     {"name": "start_recording", "category": "סמן והקלטה", "description": "התחלת הקלטת מסלול פעולות הסוכן", "mutating": True},
     {"name": "stop_recording", "category": "סמן והקלטה", "description": "עצירת הקלטת פעולות ושמירת התוצר", "mutating": False},
     {"name": "get_recording_state", "category": "סמן והקלטה", "description": "בדיקת סטטוס מקליט הפעולות", "mutating": False},
-    {"name": "replay_trajectory", "category": "סמן והקלטה", "description": "הפעלה מחדש של מסלול פעולות מוקלט", "mutating": True},
 
     # --- סוכן והרשאות ---
     {"name": "agent_run", "category": "סוכן והרשאות", "description": "הפעלת לולאת סוכן חכמה דרך Gemini Interactions API", "mutating": True},
@@ -229,7 +234,6 @@ TOOL_CATALOG: list[dict[str, Any]] = [
     {"name": "get_guide", "category": "מערכת והגדרות דרייבר", "description": "קריאת מדריך השימוש המובנה של הדרייבר", "mutating": False},
     {"name": "check_for_update", "category": "מערכת והגדרות דרייבר", "description": "בדיקת עדכוני גרסה לדרייבר", "mutating": False},
     {"name": "install_extension", "category": "מערכת והגדרות דרייבר", "description": "התקנה או תצוגה מקדימה של הרחבות דרייבר אופציונליות", "mutating": True},
-    {"name": "install_ffmpeg", "category": "מערכת והגדרות דרייבר", "description": "בדיקה/עזר להתקנת ffmpeg להקלטות וידאו", "mutating": True},
 
     # --- טריגרים ותזמונים ---
     {"name": "list_triggers", "category": "טריגרים ותזמונים", "description": "הצגת כל הטריגרים, התזמונים, ה-Webhooks והיסטוריית הריצות", "mutating": False},
@@ -288,8 +292,8 @@ PERMISSION_CATEGORIES: list[dict[str, Any]] = [
         "title": "תצפית מסך וחלונות",
         "description": "צילום מסך, תקריב, רשימת תוכנות וקריאת מבנה חלונות (קריאה בלבד)",
         "items": [
-            {"id": "obs_windows", "title": "רשימת חלונות ואפליקציות", "description": "זיהוי חלונות פתוחים ואפליקציות רצות", "tools": ["list_windows", "list_apps", "debug_window_info"], "safe_default": "allowed"},
-            {"id": "obs_uia", "title": "קריאת ממשק הנגישות של חלון", "description": "קריאת כפתורים, שדות וטקסט מתוך חלונות", "tools": ["get_window_state", "get_accessibility_tree", "inspect_ui", "verify_state"], "safe_default": "allowed"},
+            {"id": "obs_windows", "title": "רשימת חלונות ואפליקציות", "description": "זיהוי חלונות פתוחים ואפליקציות רצות", "tools": ["apps", "list_windows", "list_apps", "debug_window_info"], "safe_default": "allowed"},
+            {"id": "obs_uia", "title": "קריאת ממשק הנגישות של חלון", "description": "קריאת כפתורים, שדות וטקסט מתוך חלונות", "tools": ["get_window_state", "inspect_ui", "verify_state"], "safe_default": "allowed"},
             {"id": "obs_capture", "title": "צילום מסך ותקריב", "description": "לכידת מסך וניתוח חזותי", "tools": ["get_desktop_state", "screenshot", "zoom", "parse_visual_regions"], "safe_default": "allowed"},
             {"id": "obs_screen_info", "title": "מידע מסך ומיקום סמן", "description": "רזולוציה, קנה מידה והמתנה מבוקרת", "tools": ["get_screen_size", "get_cursor_position", "wait"], "safe_default": "allowed"},
         ],
@@ -300,11 +304,11 @@ PERMISSION_CATEGORIES: list[dict[str, Any]] = [
         "description": "לחיצות, הקלדה, קיצורי מקשים, פתיחת/סגירת תוכנות ולוח ההעתקה",
         "items": [
             {"id": "pc_mouse", "title": "לחיצות עכבר, גרירה וגלילה", "description": "פעולות עכבר ולחיצה על אלמנטים וקואורדינטות", "tools": ["click", "double_click", "right_click", "drag", "scroll", "point", "click_point", "move_point", "drag_point"], "safe_default": "ask"},
-            {"id": "pc_keyboard", "title": "הקלדת טקסט וקיצורי מקשים", "description": "הזנת טקסט, מילוי שדות ולחיצות מקלדת", "tools": ["type_text", "type_text_chars", "set_value", "type", "press_key", "hotkey"], "safe_default": "ask"},
+            {"id": "pc_keyboard", "title": "הקלדת טקסט וקיצורי מקשים", "description": "הזנת טקסט, מילוי שדות ולחיצות מקלדת", "tools": ["type_text", "set_value", "type", "press_key", "hotkey"], "safe_default": "ask"},
             {"id": "pc_apps", "title": "פתיחה, סגירה וניהול חלונות", "description": "הפעלה וסגירה של תוכנות והזזת חלונות", "tools": ["launch_app", "open_app", "kill_app", "close_app", "bring_to_front", "set_window_frame", "invoke_menu"], "safe_default": "ask"},
             {"id": "pc_clip_read", "title": "קריאה מלוח ההעתקה (Clipboard)", "description": "קריאת טקסט מועתק מהלוח", "tools": ["clipboard_read"], "safe_default": "allowed"},
             {"id": "pc_clip_write", "title": "כתיבה ללוח ההעתקה (Clipboard)", "description": "העתקת תוכן ללוח המערכת", "tools": ["clipboard_write"], "safe_default": "ask"},
-            {"id": "pc_scripts", "title": "הרצת רצפי פעולות וסקריפטים", "description": "ביצוע מקבץ פעולות מחשב בקריאה אחת", "tools": ["run_steps", "run_script"], "safe_default": "ask"},
+            {"id": "pc_scripts", "title": "שליטה מואצת ורצפי פעולות", "description": "ממשק השליטה המאוחד (computer) וביצוע מקבץ פעולות וסקריפטים בקריאה אחת", "tools": ["computer", "run_steps", "run_script"], "safe_default": "ask"},
         ],
     },
     {
@@ -314,7 +318,7 @@ PERMISSION_CATEGORIES: list[dict[str, Any]] = [
         "items": [
             {"id": "br_read", "title": "קריאת מצב הדף והכרטיסיות", "description": "קריאת מבנה הדף (DOM), טקסט וכרטיסיות פתוחות", "tools": ["get_browser_state", "page"], "safe_default": "allowed"},
             {"id": "br_nav", "title": "חיבור וניווט לכתובות URL", "description": "פתיחת דפים וחיבור לכרום או דפדפן פנימי", "tools": ["browser_prepare", "browser_navigate", "browser_motion_policy"], "safe_default": "ask"},
-            {"id": "br_interact", "title": "לחיצות, הקלדה ובחירה בדף", "description": "לחיצה על כפתורים, מילוי טפסים וגלילה בדף", "tools": ["browser_click", "browser_type", "browser_select", "browser_pointer"], "safe_default": "ask"},
+            {"id": "br_interact", "title": "לחיצות, הקלדה ובחירה בדף", "description": "לחיצה על כפתורים, מילוי טפסים, גלילה וממשק הדפדפן המאוחד", "tools": ["browser", "browser_click", "browser_type", "browser_select", "browser_pointer"], "safe_default": "ask"},
             {"id": "br_files_dlg", "title": "העלאות, הורדות וחלוניות דפדפן", "description": "שליחת קבצים לטפסים, הורדות ואישור התראות דפדפן", "tools": ["browser_set_input_files", "browser_download", "browser_dialog"], "safe_default": "ask"},
         ],
     },
@@ -327,8 +331,8 @@ PERMISSION_CATEGORIES: list[dict[str, Any]] = [
             {"id": "acc_switch", "title": "מעבר חשבון ושליטה בצ׳אט חשבון", "description": "מעבר בין פרופילים והפעלת פעולות בדפדפן של חשבון ספציפי", "tools": ["switch_account", "open_account_login", "account_chat_send", "account_chat_navigate", "account_chat_eval"], "safe_default": "ask"},
             {"id": "acc_manage", "title": "יצירה, עריכה ומחיקת חשבונות וטריגרים", "description": "שינוי הגדרות חשבונות והקמת/הרצת טריגרים", "tools": ["create_account", "update_account", "delete_account", "create_trigger", "update_trigger", "delete_trigger", "toggle_trigger", "run_trigger"], "safe_default": "ask"},
             {"id": "rec_cursor", "title": "סמן חזותי והקלטת פעולות (קריאה/מצב)", "description": "תצוגת סמן הסוכן וסטטוס הקלטה", "tools": ["move_cursor", "set_agent_cursor_enabled", "set_agent_cursor_motion", "get_agent_cursor_state", "set_agent_cursor_theme", "set_agent_cursor_badge", "stop_recording", "get_recording_state"], "safe_default": "allowed"},
-            {"id": "rec_run", "title": "התחלת הקלטת מסך והפעלת מסלול", "description": "הקלטת פעולות והרצה חוזרת שלהן", "tools": ["start_recording", "replay_trajectory"], "safe_default": "ask"},
-            {"id": "sys_admin", "title": "הרצת סוכן אוטונומי והגדרות דרייבר", "description": "הפעלת סוכן, שינוי מדיניות ותוספי דרייבר", "tools": ["agent_run", "set_policy", "set_config", "install_extension", "install_ffmpeg"], "safe_default": "ask"},
+            {"id": "rec_run", "title": "הקלטת מסך ומסלול פעולות", "description": "הקלטת פעולות ומסך דרך הדרייבר", "tools": ["recording", "start_recording"], "safe_default": "ask"},
+            {"id": "sys_admin", "title": "הרצת סוכן אוטונומי והגדרות דרייבר", "description": "הפעלת סוכן, שינוי מדיניות ותוספי דרייבר", "tools": ["agent_run", "set_policy", "set_config", "install_extension"], "safe_default": "ask"},
         ],
     },
 ]
@@ -402,16 +406,232 @@ class TokenVault:
         return tok
 
 
+ACTION_LABELS_HE: dict[str, str] = {
+    # קבצים, גיבויים וטרמינל
+    "ReadFile": "קריאת קובץ",
+    "read_file": "קריאת קובץ",
+    "EditFile": "עריכת קובץ",
+    "edit_file": "עריכת קובץ",
+    "multi_replace": "עריכה מרובה בקובץ",
+    "WriteFile": "כתיבת קובץ",
+    "write_file": "כתיבת קובץ",
+    "list_dir": "סריקת תיקייה",
+    "list_directory": "סריקת תיקייה",
+    "find_files": "חיפוש קבצים",
+    "grep_search": "חיפוש טקסט בקבצים",
+    "Execute": "הרצת פקודה בטרמינל",
+    "execute": "הרצת פקודה בטרמינל",
+    "exec": "הרצת פקודה בטרמינל",
+    "exec_async": "הרצת משימה ברקע",
+    "manage_task": "ניהול משימת רקע",
+    "list_backups": "בדיקת גיבויים",
+    "undo_file_edit": "שחזור קובץ מגיבוי",
+    # תצפית מסך וחלונות
+    "list_apps": "סריקת אפליקציות",
+    "list_windows": "סריקת חלונות פתוחים",
+    "get_window_state": "סריקה וצילום חלון",
+    "get_desktop_state": "צילום מסך מלא",
+    "screenshot": "צילום מסך",
+    "zoom": "צילום תקריב במסך",
+    "crop": "צילום תקריב במסך",
+    "verify_state": "אימות מצב חלון",
+    "get_screen_size": "בדיקת רזולוציית מסך",
+    "get_cursor_position": "בדיקת מיקום סמן",
+    "debug_window_info": "בדיקת פרטי חלון",
+    "parse_visual_regions": "ניתוח חזותי של מסך",
+    "inspect_ui": "סריקת ממשק חלון",
+    # שליטה במחשב (עכבר, מקלדת, אפליקציות ולוח העתקה)
+    "click": "לחיצה בעכבר",
+    "double_click": "לחיצה כפולה",
+    "right_click": "קליק ימני",
+    "point": "לחיצה לפי מיקום",
+    "click_point": "לחיצה לפי מיקום",
+    "move_cursor": "הזזת סמן העכבר",
+    "move_point": "הזזת סמן העכבר",
+    "drag": "גרירה בעכבר",
+    "drag_point": "גרירה בעכבר",
+    "drag_and_drop": "גרירה בעכבר",
+    "scroll": "גלילה במסך",
+    "type_text": "הקלדת טקסט",
+    "type": "הקלדת טקסט",
+    "set_value": "הזנת ערך לשדה",
+    "press_key": "לחיצה על מקש",
+    "hotkey": "לחיצה על קיצור מקשים",
+    "launch_app": "פתיחת תוכנה",
+    "open_app": "פתיחת תוכנה",
+    "kill_app": "סגירת תוכנה",
+    "close_app": "סגירת תוכנה",
+    "bring_to_front": "הבאת חלון לקדמה",
+    "set_window_frame": "שינוי גודל/מיקום חלון",
+    "invoke_menu": "בחירה מתפריט אפליקציה",
+    "clipboard_read": "קריאה מלוח ההעתקה",
+    "clipboard_write": "העתקה ללוח המערכת",
+    "run_steps": "הרצת רצף פעולות",
+    "run_script": "הרצת סקריפט אוטומציה",
+    "wait": "המתנה וצילום מסך",
+    # דפדפן וכרום (CDP)
+    "get_browser_state": "קריאת מצב הדפדפן",
+    "browser_prepare": "חיבור לכלי שליטה בדפדפן",
+    "browser_navigate": "ניווט לכתובת בדפדפן",
+    "browser_motion_policy": "הגדרת תנועה בדפדפן",
+    "browser_click": "לחיצה בדף אינטרנט",
+    "browser_type": "הקלדה בדף אינטרנט",
+    "browser_select": "בחירה מתפריט בדף",
+    "browser_dialog": "טיפול בחלונית דפדפן",
+    "browser_set_input_files": "העלאת קובץ בדפדפן",
+    "browser_download": "הורדת קובץ מהדפדפן",
+    "browser_pointer": "פעולת עכבר בדף אינטרנט",
+    "page": "קריאת תוכן דף",
+    # סמן והקלטות
+    "set_agent_cursor_enabled": "הצגת/הסתרת סמן סוכן",
+    "set_agent_cursor_motion": "הגדרת תנועת סמן סוכן",
+    "get_agent_cursor_state": "בדיקת מצב סמן סוכן",
+    "set_agent_cursor_theme": "שינוי עיצוב סמן סוכן",
+    "set_agent_cursor_badge": "עדכון תווית סמן סוכן",
+    "start_recording": "התחלת הקלטת מסך",
+    "stop_recording": "עצירת הקלטת מסך",
+    "get_recording_state": "בדיקת סטטוס הקלטה",
+    # חשבונות וצ׳אט מקבילי
+    "list_accounts": "בדיקת רשימת חשבונות",
+    "create_account": "יצירת חשבון חדש",
+    "update_account": "עדכון הגדרות חשבון",
+    "delete_account": "מחיקת חשבון",
+    "switch_account": "החלפת חשבון פעיל",
+    "open_account_login": "פתיחת דפדפן להתחברות חשבון",
+    "account_chat_state": "בדיקת מצב צ׳אט חשבון",
+    "account_chat_send": "שליחת הודעה בחשבון",
+    "account_chat_navigate": "ניווט בדפדפן חשבון",
+    "account_chat_eval": "הרצת סקריפט בדפדפן חשבון",
+    # טריגרים ותזמונים
+    "list_triggers": "בדיקת רשימת טריגרים",
+    "create_trigger": "יצירת טריגר אוטומטי",
+    "update_trigger": "עדכון טריגר",
+    "delete_trigger": "מחיקת טריגר",
+    "toggle_trigger": "הפעלת/השהיית טריגר",
+    "run_trigger": "הרצת טריגר",
+    "reset_trigger_chat": "איפוס שיחה של טריגר",
+    "fire_webhook_trigger": "הפעלת טריגר Webhook",
+    # סוכן, מדיניות, דרייבר ואינטראקציה
+    "agent_run": "הרצת סוכן אוטונומי",
+    "get_policy": "בדיקת מדיניות והרשאות",
+    "set_policy": "עדכון מצב הרשאות",
+    "safety_settings": "בדיקת הגדרות בטיחות",
+    "get_safety_settings": "בדיקת הגדרות בטיחות",
+    "confirm_action": "אישור/דחיית פעולה",
+    "health_check": "בדיקת תקינות המערכת",
+    "health_report": "דוח אבחון מערכת",
+    "get_system_info": "קבלת פרטי מערכת",
+    "list_tools": "בדיקת רשימת כלים",
+    "start_session": "פתיחת סשן עבודה",
+    "get_session": "בדיקת סשן עבודה",
+    "list_sessions": "בדיקת סשנים פעילים",
+    "end_session": "סיום סשן עבודה",
+    "check_permissions": "בדיקת הרשאות מערכת",
+    "get_config": "קריאת הגדרות דרייבר",
+    "set_config": "עדכון הגדרות דרייבר",
+    "get_guide": "קריאת מדריך מערכת",
+    "check_for_update": "בדיקת עדכוני דרייבר",
+    "install_extension": "התקנת הרחבת דרייבר",
+    "ask_user": "שאלה למשתמש",
+    "ask": "שאלה למשתמש",
+    "summary": "הצגת סיכום למשתמש",
+    "command_ack": "אישור פקודה",
+    "apps": "ניהול אפליקציות",
+    "computer": "שליטה בחלון/מחשב",
+    "browser": "שליטה בדפדפן",
+    "recording": "הקלטת פעולות",
+}
+
+_MEDIA_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".mp4", ".mov", ".webm", ".mp3", ".wav", ".ogg", ".pdf"}
+
+
+def _action_label_he(act: str, params: dict[str, Any] | None = None) -> str:
+    p = params if isinstance(params, dict) else {}
+    if act == "get_window_state":
+        if p.get("include_accessibility_tree") is False:
+            return "צילום מסך של חלון"
+        if p.get("include_screenshot") is False:
+            return "קריאת מבנה חלון"
+        if p.get("query"):
+            return "חיפוש וצילום בחלון"
+        return "סריקה וצילום חלון"
+    if act in ("ReadFile", "read_file"):
+        path_val = str(p.get("path") or "").strip().lower()
+        if any(path_val.endswith(ext) for ext in _MEDIA_EXTS):
+            return "קריאת קובץ מדיה"
+        return "קריאת קובץ"
+    if act == "click":
+        btn = str(p.get("button") or "").strip().lower()
+        try:
+            cnt = int(p.get("count") or p.get("clicks") or 1)
+        except Exception:
+            cnt = 1
+        if btn == "right":
+            return "קליק ימני"
+        if cnt >= 2:
+            return "לחיצה כפולה"
+        if p.get("element_token"):
+            return "לחיצה על רכיב"
+        return "לחיצה בעכבר"
+    if act == "manage_task":
+        op = str(p.get("operation") or p.get("action") or "").strip().lower()
+        op_map = {
+            "list": "בדיקת משימות רקע",
+            "status": "בדיקת סטטוס משימה",
+            "logs": "קריאת יומן משימה",
+            "send_input": "שליחת קלט למשימה",
+            "kill": "עצירת משימת רקע",
+        }
+        return op_map.get(op, "ניהול משימת רקע")
+    if act == "run_steps":
+        return "הרצת רצף פעולות ואימות" if p.get("observe") else "הרצת רצף פעולות"
+    if act == "browser_pointer":
+        pa = str(p.get("action") or "").strip().lower()
+        pa_map = {
+            "scroll": "גלילה בדף אינטרנט",
+            "hover": "ריחוף עכבר בדף",
+            "drag": "גרירה בדף אינטרנט",
+            "right_click": "קליק ימני בדף אינטרנט",
+        }
+        return pa_map.get(pa, "פעולת עכבר בדף אינטרנט")
+    if act == "apps":
+        if p.get("launch"):
+            return "הפעלת ובחירת אפליקציה"
+        if p.get("select") is not None:
+            return "בחירת אפליקציה לשליטה"
+        return "רשימת אפליקציות פתוחות"
+    if act == "computer":
+        if p.get("stop"):
+            return "סיום שליטה באפליקציה"
+        acts = p.get("actions")
+        if isinstance(acts, list) and acts:
+            return f"ביצוע {len(acts)} פעולות בחלון"
+        return "תצפית וצילום חלון (WGC)"
+    if act in ("browser", "recording"):
+        sub = str(p.get("action") or "").strip()
+        if sub in ACTION_LABELS_HE:
+            return ACTION_LABELS_HE[sub]
+    return ACTION_LABELS_HE.get(act, f"פעולת מערכת ({act})")
+
+
 def _format_target(act: str, params: dict[str, Any]) -> str:
-    for key in ("path", "command", "url", "target", "app", "name", "task_id", "query", "pid"):
+    for key in ("path", "command", "url", "target", "app", "name", "task_id", "query", "menu_path", "key"):
         val = params.get(key)
         if val is not None and str(val).strip():
             txt = str(val).strip()
+            if key == "path" and len(txt) > 54:
+                return "..." + txt[-51:]
             return txt[:72] + ("..." if len(txt) > 72 else "")
+    if isinstance(params.get("keys"), list) and params.get("keys"):
+        return "+".join(str(k) for k in params["keys"])
+    if params.get("element_token"):
+        return f"רכיב {params.get('element_token')}"
     if "x" in params and "y" in params:
         return f"({params.get('x')}, {params.get('y')})"
+    if params.get("pid") is not None and str(params.get("pid")).strip():
+        return f"חלון {params.get('pid')}"
     if "window_id" in params:
-        return f"window:{params.get('window_id')}"
+        return f"חלון {params.get('window_id')}"
     return "-"
 
 
@@ -445,6 +665,7 @@ class ControlBridgeRuntime:
         self._log_lock = threading.Lock()
         self._log_file = cfg.logs_dir / "cua-control.log"
         self.updater = UpdateManager(log_fn=self.log)
+        self.container_sync = ContainerSyncMonitor(cfg=cfg, log_fn=self.log)
         self._advice_notes: deque[str] = deque(maxlen=50)
         self._command_queue: list[dict[str, Any]] = []
         self._queue_lock = threading.Lock()
@@ -459,15 +680,24 @@ class ControlBridgeRuntime:
         self.agent_browser_close_seq: int = 0
         self.agent_browser_last_ts: float | None = None
         self._prev_chat_running: bool = False
+        self._last_done_alert_ts: float = 0.0
+        self._last_done_alert_sig: str = ""
+        self._computer_selected_pid: int = 0
+        self._computer_selected_hwnds: set[int] = set()
+        self._active_cua_sessions: set[str] = set()
+        self._last_cua_action_ts: float = 0.0
         self._cua_cache: dict[str, Any] = {}
         self._cua_cache_ts: float = 0.0
         self._confirmation_callbacks: list[Any] = []
+        self._confirmation_resolved_callbacks: list[Any] = []
         self._cb_lock = threading.Lock()
         self.cloud = CloudRelayManager(
             cfg=cfg,
             execute_fn=self.execute_action,
             pc_info_fn=self.get_pc_info_snapshot,
             log_fn=self.log,
+            on_connected_fn=self._on_cloud_connected,
+            on_binary_capability_fn=self._on_cloud_binary_capability,
         )
         self.accounts = AccountPoolManager(
             cfg=cfg,
@@ -481,12 +711,96 @@ class ControlBridgeRuntime:
             log_fn=self.log,
             cloud_wait_fn=self._wait_cloud_connected,
             on_trigger_dispatched=self._on_trigger_dispatched,
+            dispatch_trigger_docked_fn=self._dispatch_trigger_docked,
         )
         self.triggers.start()
+        self._start_task_completion_watcher()
 
     @property
     def chat_bridge(self) -> StudioChatBridge:
         return self.accounts.get_active_bridge(ensure_window=False)
+
+    def _get_sync_scope(self) -> tuple[str, str]:
+        acc_id = "default"
+        studio_u = str(getattr(self.cfg, "studio_url", "") or "").strip()
+        try:
+            accs = getattr(self, "accounts", None)
+            if accs is not None:
+                acc_id = str(getattr(accs, "active_account_id", "") or "").strip() or "default"
+                acc = accs.resolve_account(acc_id)
+                if acc and acc.get("studio_url"):
+                    studio_u = str(acc.get("studio_url") or "").strip()
+                br = getattr(accs, "_bridges", {}).get(acc_id)
+                if br is not None:
+                    cur_u = str(getattr(br, "current_page_url", "") or "").strip()
+                    if "/apps/" in cur_u:
+                        studio_u = cur_u
+                    elif not studio_u:
+                        studio_u = str(getattr(br, "studio_url", "") or "").strip()
+        except Exception:
+            pass
+        return acc_id, studio_u
+
+    def _on_cloud_binary_capability(self, origin: str, supports_binary: bool | None) -> None:
+        try:
+            acc_id, studio_u = self._get_sync_scope()
+            self.container_sync.set_binary_capability(
+                origin,
+                supports_binary,
+                account_id=acc_id,
+                studio_url=studio_u,
+            )
+        except Exception:
+            pass
+
+    def _on_cloud_connected(self, origin: str) -> None:
+        try:
+            acc_id, studio_u = self._get_sync_scope()
+            self.container_sync.trigger_check_async(
+                server_url=origin,
+                force=True,
+                account_id=acc_id,
+                studio_url=studio_u,
+            )
+        except Exception:
+            pass
+
+    def _attach_pending_hints(self, act: str, res: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(res, dict) or act == "command_ack":
+            return res
+        hints: list[str] = []
+        try:
+            while self._advice_notes:
+                note = str(self._advice_notes.popleft() or "").strip()
+                if note:
+                    hints.append(note)
+        except Exception:
+            pass
+        try:
+            srv_url = getattr(self.cloud, "server_url", "") or ""
+            if srv_url:
+                acc_id, studio_u = self._get_sync_scope()
+                self.container_sync.trigger_check_async(
+                    server_url=srv_url,
+                    force=False,
+                    account_id=acc_id,
+                    studio_url=studio_u,
+                )
+                upd_dir = self.container_sync.get_pending_directive(
+                    srv_url,
+                    account_id=acc_id,
+                    studio_url=studio_u,
+                )
+                if upd_dir:
+                    hints.append(upd_dir)
+        except Exception:
+            pass
+        if hints:
+            existing = res.get("pendingHints")
+            merged = list(existing) if isinstance(existing, list) else []
+            merged.extend(hints)
+            res["pendingHints"] = merged
+        return res
 
     def _wait_cloud_connected(self, timeout_sec: float = 5.0) -> bool:
         deadline = time.time() + max(0.5, float(timeout_sec or 5.0))
@@ -498,6 +812,31 @@ class ControlBridgeRuntime:
                 pass
             time.sleep(0.25)
         return bool(getattr(self.cloud, "connected", False))
+
+    def _dispatch_trigger_docked(
+        self,
+        account_id: str,
+        prompt: str,
+        *,
+        chat_mode: str = "existing",
+        chat_title: str = "",
+        bound_first_prompt: str = "",
+        on_bound_chat: Any = None,
+    ) -> dict[str, Any]:
+        try:
+            dapi = getattr(self, "desktop_api", None)
+            if dapi is not None and hasattr(dapi, "dispatch_trigger_to_docked_chat"):
+                return dapi.dispatch_trigger_to_docked_chat(
+                    account_id,
+                    prompt,
+                    chat_mode=chat_mode,
+                    chat_title=chat_title,
+                    bound_first_prompt=bound_first_prompt,
+                    on_bound_chat=on_bound_chat,
+                )
+        except Exception as exc:
+            self.log(f"שגיאה בשליחת טריגר ישירות לצ׳אט המשובץ: {exc}")
+        return {"handled": False}
 
     def _on_trigger_dispatched(self, account_id: str, chat_title: str, chat_mode: str) -> None:
         try:
@@ -549,6 +888,190 @@ class ControlBridgeRuntime:
         with self._cb_lock:
             if cb not in self._confirmation_callbacks:
                 self._confirmation_callbacks.append(cb)
+
+    def register_confirmation_resolved_callback(self, cb: Any) -> None:
+        if not callable(cb):
+            return
+        with self._cb_lock:
+            if cb not in self._confirmation_resolved_callbacks:
+                self._confirmation_resolved_callbacks.append(cb)
+
+    def _notify_confirmation_resolved(self, cid: str, confirmed: bool) -> None:
+        with self._cb_lock:
+            callbacks = list(self._confirmation_resolved_callbacks)
+        if not callbacks:
+            return
+        def _dispatch() -> None:
+            for cb in callbacks:
+                try:
+                    cb(str(cid or ""), bool(confirmed))
+                except Exception:
+                    pass
+        threading.Thread(target=_dispatch, daemon=True, name="conf-dismiss").start()
+
+    def _win32_messagebox_direct(self, title: str, body: str, *, yes_no: bool = False, icon: str = "info", default_no: bool = False, timeout_ms: int = 45000) -> int:
+        if sys.platform != "win32":
+            return 6 if not yes_no else 7
+        import ctypes
+        user32 = ctypes.windll.user32
+        flags = 0x00000004 if yes_no else 0x00000000
+        flags |= 0x00000030 if icon == "warning" else (0x00000010 if icon == "error" else (0x00000020 if icon == "question" else 0x00000040))
+        if yes_no and default_no:
+            flags |= 0x00000100
+        flags |= 0x00040000 | 0x00010000 | 0x00080000 | 0x00100000
+        fn_t = getattr(user32, "MessageBoxTimeoutW", None)
+        if fn_t is not None and int(timeout_ms) > 0:
+            try:
+                fn_t.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_ushort, ctypes.c_uint]
+                fn_t.restype = ctypes.c_int
+                return int(fn_t(None, str(body), str(title), flags, 0, int(timeout_ms)))
+            except Exception:
+                pass
+        fn_b = user32.MessageBoxW
+        fn_b.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
+        fn_b.restype = ctypes.c_int
+        return int(fn_b(None, str(body), str(title), flags))
+
+    def _trigger_task_completed_alert(self, summary_text: str = "", *, status: str = "success", details: str = "", source: str = "chat") -> None:
+        if not bool(getattr(self.cfg, "task_complete_notify", True)):
+            return
+        clean_sum = str(summary_text or "המשימה הסתיימה בהצלחה.").strip()
+        sig = f"{status}:{clean_sum[:80]}"
+        now = time.time()
+        with self._state_lock:
+            if (now - self._last_done_alert_ts) < 4.5 and self._last_done_alert_sig == sig:
+                return
+            self._last_done_alert_ts = now
+            self._last_done_alert_sig = sig
+        d_api = getattr(self, "desktop_api", None)
+        if d_api is not None and hasattr(d_api, "notify_task_completed"):
+            d_api.notify_task_completed({"summary": clean_sum, "status": status, "details": details, "source": source})
+
+    def _start_task_completion_watcher(self) -> None:
+        def _watch() -> None:
+            while True:
+                time.sleep(1.2)
+                try:
+                    chat_summary = self.chat_bridge.get_summary()
+                    d_api = getattr(self, "desktop_api", None)
+                    docked_summary = (
+                        d_api.get_docked_chat_running_state()
+                        if (d_api is not None and hasattr(d_api, "get_docked_chat_running_state"))
+                        else {"running": False, "title": ""}
+                    )
+                    is_chat_running = bool(chat_summary.get("running")) or bool(docked_summary.get("running"))
+                    just_finished = False
+                    with self._state_lock:
+                        if self._prev_chat_running and not is_chat_running:
+                            just_finished = True
+                            if bool(getattr(self.cfg, "auto_close_agent_browser", False)) and self.agent_browser_active:
+                                self.agent_browser_close_seq += 1
+                                self.agent_browser_active = False
+                        self._prev_chat_running = is_chat_running
+                    if just_finished:
+                        self._cleanup_cua_after_task()
+                        chat_title = str(docked_summary.get("title") or chat_summary.get("active_title") or "").strip()
+                        msg = f"המשימה בצ׳אט הושלמה" + (f": {chat_title}" if chat_title else ".")
+                        self.log(msg)
+                        self._trigger_task_completed_alert(msg, status="success", source="chat")
+                except Exception:
+                    pass
+        threading.Thread(target=_watch, daemon=True, name="task-done-watch").start()
+
+    def _cleanup_cua_after_task(self) -> None:
+        """Auto-release any forgotten computer selection, named cua-driver session, and window guard when chat finishes."""
+        def _do_cleanup() -> None:
+            time.sleep(0.4)
+            with self._state_lock:
+                if self._prev_chat_running:
+                    return
+                # Skip if a tool call literally just ran (prevents cutting off a mid-turn UI flicker)
+                if (time.time() - self._last_cua_action_ts) < 1.5:
+                    return
+                had_computer = bool(self._computer_selected_pid or self._computer_selected_hwnds)
+                sessions = sorted(self._active_cua_sessions)
+                self._computer_selected_pid = 0
+                self._computer_selected_hwnds.clear()
+                self._active_cua_sessions.clear()
+            cleaned: list[str] = []
+            if had_computer:
+                try:
+                    self.cua.call_tool("computer", {"stop": True})
+                    cleaned.append("computer:stop")
+                except Exception:
+                    pass
+            for sess in sessions:
+                try:
+                    self.cua.call_tool("end_session", {"session": sess})
+                    cleaned.append(f"end_session:{sess}")
+                except Exception:
+                    pass
+            d_api = getattr(self, "desktop_api", None)
+            if d_api is not None and hasattr(d_api, "untrack_agent_windows"):
+                try:
+                    d_api.untrack_agent_windows(clear_all=True)
+                except Exception:
+                    pass
+            if cleaned:
+                summary = ", ".join(cleaned)
+                self.log(f"ניקוי אוטומטי בסיום משימה: {summary}")
+        threading.Thread(target=_do_cleanup, daemon=True, name="cua-task-cleanup").start()
+
+    def _check_focus_steal_gate(self, act: str, act_he: str, params: dict[str, Any], *, confirmation_id: str | None, explicit_confirmed: bool) -> dict[str, Any] | None:
+        bg_guard = bool(getattr(self.cfg, "agent_background_launch", True))
+        is_focus, reason = detect_focus_steal(act, params, agent_background_launch=bg_guard)
+        if not is_focus or explicit_confirmed or confirmation_id:
+            return None
+        pol = str(getattr(self.cfg, "focus_steal_policy", "ask") or "ask").strip().lower()
+        if pol == "allow":
+            return None
+        if pol == "block":
+            self.log(f"נחסמה גניבת פוקוס (מצב רקע בלבד): {act_he} — {reason}")
+            return {
+                "success": False,
+                "status": "denied",
+                "code": "focus_steal_blocked",
+                "error": f"Focus stealing is blocked by policy (focus_steal_policy=block): {reason}",
+            }
+        target_str = _format_target(act, params)
+        hint_lines = [f"פעולה: {act_he}", f"סיבה: {reason}"]
+        if target_str and target_str != "-":
+            hint_lines.append(f"יעד: {target_str}")
+        conf = self.policy.create_pending_confirmation(
+            act,
+            hint="\n".join(hint_lines),
+            kind="focus_steal",
+            title_he="נדרש אישור מעבר לחזית (פוקוס)",
+            payload={"tool": act, "args": params, "kind": "focus_steal", "reason": reason, "target": target_str},
+        )
+        conf_dump = conf.model_dump()
+        self.log(f"ממתין לאישור מעבר לחזית (פוקוס) בתוכנה ובהתראה: {act_he}")
+        self._notify_confirmation_required(conf_dump)
+        decision = self.policy.wait_for_confirmation(
+            conf.confirmation_id,
+            timeout_s=45.0,
+            stop_check=lambda: self.get_execution_state() == "stopped",
+        )
+        if decision is None:
+            self.policy.resolve_confirmation(conf.confirmation_id, confirmed=False)
+            self._notify_confirmation_resolved(conf.confirmation_id, False)
+            self.log(f"בקשת אישור מעבר לחזית פגה (ללא תגובה): {act_he}")
+            return {
+                "success": False,
+                "status": "denied",
+                "code": "focus_steal_denied_by_user",
+                "error": f"Focus-stealing approval timed out without user confirmation: {reason}",
+            }
+        if decision is True:
+            self.log(f"גניבת פוקוס אושרה ע\"י המשתמש: {act_he}")
+            return None
+        self.log(f"גניבת פוקוס נדחתה ע\"י המשתמש: {act_he}")
+        return {
+            "success": False,
+            "status": "denied",
+            "code": "focus_steal_denied_by_user",
+            "error": f"User denied focus-stealing action: {reason}",
+        }
 
     def _notify_confirmation_required(self, conf_dict: dict[str, Any]) -> None:
         with self._cb_lock:
@@ -636,6 +1159,9 @@ class ControlBridgeRuntime:
         for box in containers:
             for k in ("url", "active_url", "current_url", "final_url"):
                 candidates.append(box.get(k))
+            page_obj = box.get("page")
+            if isinstance(page_obj, dict):
+                candidates.append(page_obj.get("url"))
             tabs = box.get("tabs")
             if isinstance(tabs, list):
                 for t in tabs:
@@ -669,6 +1195,14 @@ class ControlBridgeRuntime:
         return str(self.accounts.active_account_id or "default")
 
     def _note_agent_browser(self, act: str, params: dict[str, Any], res: dict[str, Any], *, account_id: str = "") -> None:
+        eff_act = act
+        eff_params = params
+        if act == "browser":
+            sub_a = str(params.get("action") or "").strip().lower()
+            if not sub_a:
+                return
+            eff_act = sub_a
+            eff_params = params.get("arguments") if isinstance(params.get("arguments"), dict) else params
         browser_tools = {
             "browser_navigate",
             "browser_click",
@@ -681,23 +1215,34 @@ class ControlBridgeRuntime:
             "page",
             "account_chat_navigate",
         }
-        if act not in browser_tools:
+        if eff_act not in browser_tools and eff_act != "get_browser_state":
             return
-        ok = bool(res.get("success", False))
-        url = self._extract_agent_browser_url(params, res)
-        if not ok and act not in ("browser_navigate", "account_chat_navigate"):
+        status_low = str(res.get("status") or "").strip().lower()
+        effect_low = str(res.get("effect") or "").strip().lower()
+        ok = bool(res.get("success", False)) and status_low != "refused" and effect_low != "refused"
+        url = self._extract_agent_browser_url(eff_params, res)
+        if not ok and eff_act not in ("browser_navigate", "account_chat_navigate"):
             return
         low_url = str(url or "").lower()
         if any(h in low_url for h in ("aistudio.google.com", "accounts.google.com", "consent.google.com", "about:", "chrome://", "edge://")):
             return
-        if act == "account_chat_navigate" and not low_url:
+        if eff_act == "account_chat_navigate" and not low_url:
             return
-        acc_id = self._resolve_agent_browser_account(params, res, explicit_account_id=account_id)
+        if eff_act == "get_browser_state":
+            if not url or not self.agent_browser_active or url == self.agent_browser_url:
+                return
+        if not url and not self.agent_browser_url:
+            return
+        acc_id = self._resolve_agent_browser_account(eff_params, res, explicit_account_id=account_id)
         with self._state_lock:
+            is_nav = eff_act in ("browser_navigate", "account_chat_navigate")
+            changed_url = bool(url and url != self.agent_browser_url)
+            should_bump = is_nav or (not self.agent_browser_active) or changed_url
             self.agent_browser_active = True
             self.agent_browser_last_ts = time.time()
             self.agent_browser_account_id = acc_id
-            self.agent_browser_seq += 1
+            if should_bump:
+                self.agent_browser_seq += 1
             if url:
                 self.agent_browser_url = url
 
@@ -727,13 +1272,6 @@ class ControlBridgeRuntime:
         os_label = "macOS" if sys.platform == "darwin" else ("Windows" if sys.platform == "win32" else sys.platform)
         rules = self.policy.get_tool_rules()
         chat_summary = self.chat_bridge.get_summary()
-        is_chat_running = bool(chat_summary.get("running"))
-        with self._state_lock:
-            if self._prev_chat_running and not is_chat_running:
-                if bool(getattr(self.cfg, "auto_close_agent_browser", False)) and self.agent_browser_active:
-                    self.agent_browser_close_seq += 1
-                    self.agent_browser_active = False
-            self._prev_chat_running = is_chat_running
         d_api = getattr(self, "desktop_api", None)
         login_state = d_api.get_google_login_state() if (d_api is not None and hasattr(d_api, "get_google_login_state")) else {}
         return {
@@ -778,7 +1316,14 @@ class ControlBridgeRuntime:
             "auto_start_windows": bool(self.cfg.auto_start_windows),
             "minimize_to_tray": bool(self.cfg.minimize_to_tray),
             "auto_close_agent_browser": bool(getattr(self.cfg, "auto_close_agent_browser", False)),
+            "focus_steal_policy": str(getattr(self.cfg, "focus_steal_policy", "ask") or "ask"),
+            "task_complete_notify": bool(getattr(self.cfg, "task_complete_notify", True)),
+            "agent_background_launch": bool(getattr(self.cfg, "agent_background_launch", True)),
             "onboarding_completed": bool(self.cfg.onboarding_completed),
+            "voice_hotkey_enabled": bool(getattr(self.cfg, "voice_hotkey_enabled", True)),
+            "voice_hotkey_key": str(getattr(self.cfg, "voice_hotkey_key", "ctrl_double") or "ctrl_double"),
+            "voice_send_delay_ms": max(500, min(4000, int(getattr(self.cfg, "voice_send_delay_ms", 1500) or 1500))),
+            "voice_hotkey_global": bool(getattr(self.cfg, "voice_hotkey_global", True)),
             "needs_onboarding": self.needs_onboarding(),
         }
 
@@ -834,6 +1379,15 @@ class ControlBridgeRuntime:
             return {"success": False, "error": "Missing `action`."}
 
         if act == "command_ack":
+            if bool(params.get("container_updated") or params.get("ack_container_update")) or str(params.get("kind") or "").strip() == "container_update":
+                acc_id, studio_u = self._get_sync_scope()
+                ack_res = self.container_sync.ack_update(
+                    getattr(self.cloud, "server_url", "") or "",
+                    sha=str(params.get("sha") or ""),
+                    account_id=str(params.get("account_id") or acc_id),
+                    studio_url=str(params.get("studio_url") or studio_u),
+                )
+                return {"success": True, "status": "ok", "container_update_acked": True, **ack_res}
             return {"success": True, "status": "ok"}
 
         gate_err = self._wait_if_paused_or_stopped(act)
@@ -849,9 +1403,10 @@ class ControlBridgeRuntime:
             confirmation_id=confirmation_id,
             explicit_confirmed=explicit_confirmed,
         )
+        act_he = _action_label_he(act, params)
         if decision == Decision.ASK_USER and conf is not None:
             conf_dump = conf.model_dump()
-            self.log(f"ממתין לאישור משתמש: {act} ({_format_target(act, params)})")
+            self.log(f"ממתין לאישור משתמש: {act_he} ({_format_target(act, params)})")
             self._notify_confirmation_required(conf_dump)
             return {
                 "success": False,
@@ -860,19 +1415,30 @@ class ControlBridgeRuntime:
                 "tool_confirmation": conf_dump,
             }
         if decision == Decision.DENY:
-            self.log(f"פעולה נדחתה או חסומה בהגדרות הכלים: {act}")
+            self.log(f"פעולה נדחתה או חסומה בהגדרות הכלים: {act_he}")
             return {"success": False, "status": "denied", "error": f"Action '{act}' was rejected or disabled."}
+
+        focus_err = self._check_focus_steal_gate(
+            act,
+            act_he,
+            params,
+            confirmation_id=confirmation_id,
+            explicit_confirmed=explicit_confirmed,
+        )
+        if focus_err is not None:
+            return focus_err
 
         track_live = act not in DIAGNOSTIC_PASSTHROUGH_ACTIONS
         if track_live:
             target_str = _format_target(act, params)
             with self._state_lock:
-                self.current_action = {"action": act, "target": target_str, "started_at": time.time()}
+                self.current_action = {"action": act_he, "raw_action": act, "target": target_str, "started_at": time.time()}
             if act not in ("list_windows", "get_screen_size", "get_cursor_position"):
-                self.log(f"מבצע: {act}" + (f" ({target_str})" if target_str != "-" else ""))
+                self.log(f"מבצע: {act_he}" + (f" ({target_str})" if target_str != "-" else ""))
 
         try:
-            return self._dispatch_action(act, params)
+            res = self._dispatch_action(act, params)
+            return self._attach_pending_hints(act, res)
         finally:
             if track_live:
                 with self._state_lock:
@@ -895,7 +1461,10 @@ class ControlBridgeRuntime:
                 "perm_mode": "safe" if is_safe else "auto",
                 "safety_mode": mode,
                 "allow_agent_questions": True,
-                "show_summary_popup": True,
+                "show_summary_popup": bool(getattr(self.cfg, "task_complete_notify", True)),
+                "focus_steal_policy": str(getattr(self.cfg, "focus_steal_policy", "ask") or "ask"),
+                "task_complete_notify": bool(getattr(self.cfg, "task_complete_notify", True)),
+                "agent_background_launch": bool(getattr(self.cfg, "agent_background_launch", True)),
                 "tool_rules": self.policy.get_tool_rules(),
                 "safe_rules": {
                     "edit_file": is_safe,
@@ -906,7 +1475,9 @@ class ControlBridgeRuntime:
                 "settings": {
                     "mode": "safe" if is_safe else "auto",
                     "allow_agent_questions": True,
-                    "show_summary_popup": True,
+                    "show_summary_popup": bool(getattr(self.cfg, "task_complete_notify", True)),
+                    "focus_steal_policy": str(getattr(self.cfg, "focus_steal_policy", "ask") or "ask"),
+                    "agent_background_launch": bool(getattr(self.cfg, "agent_background_launch", True)),
                     "rules": {
                         "edit_file": is_safe,
                         "write_file": is_safe,
@@ -929,6 +1500,7 @@ class ControlBridgeRuntime:
             confirmed = bool(params.get("confirmed", False))
             res = self.policy.resolve_confirmation(cid, confirmed=confirmed)
             if res.get("status") == "ok":
+                self._notify_confirmation_resolved(cid, confirmed)
                 self.log(f"בקשה {cid} {'אושרה' if confirmed else 'נדחתה'} על ידי המשתמש")
             return {"success": res.get("status") == "ok", **res}
         if act == "list_tools":
@@ -1200,6 +1772,31 @@ class ControlBridgeRuntime:
             return res
 
         # --- Gemini Interactions API agent loop ---
+        if act in ("summary", "task_summary"):
+            summary_txt = str(params.get("summary") or params.get("text") or params.get("message") or "המשימה הושלמה.").strip()
+            status_val = str(params.get("status") or "success").strip().lower()
+            details_txt = str(params.get("details") or "").strip()
+            self.log(f"סיכום משימה ({status_val}): {summary_txt[:180]}")
+            self._trigger_task_completed_alert(summary_txt, status=status_val, details=details_txt, source="summary")
+            return {
+                "success": True,
+                "status": "ok",
+                "summary": summary_txt,
+                "notified": bool(getattr(self.cfg, "task_complete_notify", True)),
+            }
+
+        if act == "ask_user":
+            q_txt = str(params.get("question") or params.get("text") or "האם לאשר המשך פעולה?").strip()
+            title_txt = str(params.get("title") or "Gemini Control - שאלה למשתמש").strip()
+            opts = params.get("options") or params.get("quick_options") or []
+            opts_list = [str(o).strip() for o in opts if str(o).strip()] if isinstance(opts, list) else []
+            body_txt = q_txt + ("\n\nאפשרויות: " + " / ".join(opts_list) if opts_list else "")
+            timeout_ms = max(5000, min(120000, int(params.get("timeout_sec") or 60) * 1000))
+            ans_code = self._win32_messagebox_direct(title_txt, body_txt, yes_no=True, icon="question", default_no=False, timeout_ms=timeout_ms)
+            answered_yes = (ans_code == 6)
+            answer_text = opts_list[0] if (answered_yes and opts_list) else (opts_list[1] if ((not answered_yes) and len(opts_list) > 1) else ("כן" if answered_yes else "לא"))
+            return {"success": True, "status": "ok", "confirmed": answered_yes, "answer": answer_text, "timed_out": ans_code == 32000}
+
         if act == "agent_run":
             res = self.agent.run(
                 prompt=str(params.get("prompt", "")),
@@ -1207,17 +1804,25 @@ class ControlBridgeRuntime:
                 max_turns=int(params.get("max_turns", 8)),
                 system_instruction=params.get("system_instruction"),
             )
-            return {"success": res.get("status") == "ok", **res}
+            ok_run = res.get("status") == "ok"
+            self._trigger_task_completed_alert(
+                str(res.get("final_text") or ("המשימה הסתיימה בהצלחה" if ok_run else "המשימה הסתיימה בשגיאה"))[:320],
+                status=("success" if ok_run else "error"),
+                source="agent_run",
+            )
+            return {"success": ok_run, **res}
 
         # --- Legacy compatibility overrides before raw CUA_TOOLS pass-through ---
         if act == "press_key":
             clean = {k: v for k, v in params.items() if k not in ("confirmation_id", "confirmed", "source")}
+            with self._state_lock:
+                self._last_cua_action_ts = time.time()
             modifiers = clean.pop("modifiers", None)
             if isinstance(modifiers, list) and modifiers and clean.get("key"):
                 hk_args = {k: v for k, v in clean.items() if k != "key"}
                 hk_args["keys"] = [str(m) for m in modifiers] + [str(clean["key"])]
-                return self.cua.call_tool("hotkey", hk_args)
-            return self.cua.call_tool("press_key", clean)
+                return self._call_with_action_background_guard("hotkey", hk_args)
+            return self._call_with_action_background_guard("press_key", clean)
 
         if act == "clipboard_read":
             clean = {k: v for k, v in params.items() if k not in ("confirmation_id", "confirmed", "source")}
@@ -1226,17 +1831,20 @@ class ControlBridgeRuntime:
 
         if act == "scroll":
             clean = {k: v for k, v in params.items() if k not in ("confirmation_id", "confirmed", "source")}
+            with self._state_lock:
+                self._last_cua_action_ts = time.time()
             if "amount" in clean:
                 amt = int(clean["amount"])
                 if amt > 50:
                     clean["amount"] = max(1, min(50, round(amt / 60)))
             if "target" not in clean and "pid" not in clean and "window_id" not in clean and "element_token" not in clean:
                 clean["target"] = {"kind": "desktop", "display_id": "primary"}
-                clean.setdefault("scope", "desktop")
-            return self.cua.call_tool("scroll", clean)
+            return self._call_with_action_background_guard("scroll", clean)
 
         if act in ("click", "double_click", "right_click"):
             clean = {k: v for k, v in params.items() if k not in ("confirmation_id", "confirmed", "source", "norm")}
+            with self._state_lock:
+                self._last_cua_action_ts = time.time()
             if "clicks" in clean and act == "click":
                 clean["count"] = int(clean.pop("clicks"))
             else:
@@ -1244,12 +1852,89 @@ class ControlBridgeRuntime:
             if "target" not in clean and "pid" not in clean and "window_id" not in clean and "element_token" not in clean:
                 clean["target"] = {"kind": "desktop", "display_id": "primary"}
                 clean.setdefault("delivery_mode", "foreground")
-            return self.cua.call_tool(act, clean)
+            return self._call_with_action_background_guard(act, clean)
 
         # --- Cua Driver native & browser actions ---
         if act in CUA_TOOLS:
             clean_args = {k: v for k, v in params.items() if k not in ("confirmation_id", "confirmed", "source")}
-            res = self.cua.call_tool(act, clean_args)
+            with self._state_lock:
+                self._last_cua_action_ts = time.time()
+                _sess = str(clean_args.get("session") or clean_args.get("name") if act == "start_session" else clean_args.get("session") or "").strip()
+                if _sess and _sess.lower() != "default" and act != "end_session":
+                    self._active_cua_sessions.add(_sess)
+                elif act == "end_session" and _sess:
+                    self._active_cua_sessions.discard(_sess)
+            _br_sub = str(clean_args.get("action") or "").strip().lower() if act == "browser" else ""
+            _br_sub_args = clean_args.get("arguments") if isinstance(clean_args.get("arguments"), dict) else clean_args
+            is_launch_req = (
+                (act == "launch_app")
+                or (act == "apps" and bool(str(clean_args.get("launch") or "").strip()))
+                or (act == "browser_prepare" and bool(clean_args.get("allow_launch", True)))
+                or (_br_sub in ("browser_prepare", "prepare") and bool(_br_sub_args.get("allow_launch", True)))
+            )
+            is_bg_guarded_act = act in (
+                "click", "double_click", "right_click", "set_value", "type_text",
+                "invoke_menu", "press_key", "hotkey", "scroll", "drag", "move_cursor",
+                "run_steps", "computer", "run_script",
+            )
+            if is_launch_req:
+                res = self._call_launch_with_background_guard(act, clean_args)
+            elif is_bg_guarded_act:
+                res = self._call_with_action_background_guard(act, clean_args)
+            else:
+                if act == "bring_to_front":
+                    self._untrack_guard_from_params(clean_args, claim=True)
+                d_api = getattr(self, "desktop_api", None)
+                if act == "apps" and clean_args.get("select") and bool(getattr(self.cfg, "agent_background_launch", True)) and d_api is not None and hasattr(d_api, "restore_minimized_agent_hwnds_behind"):
+                    try:
+                        d_api.restore_minimized_agent_hwnds_behind(pids={int(clean_args.get("select") or 0)})
+                    except Exception:
+                        pass
+                elif act == "get_window_state" and bool(getattr(self.cfg, "agent_background_launch", True)) and d_api is not None and hasattr(d_api, "restore_minimized_agent_hwnds_behind"):
+                    try:
+                        _g_pids = {int(clean_args["pid"])} if clean_args.get("pid") else None
+                        _g_hwnds = {int(clean_args["window_id"])} if clean_args.get("window_id") else None
+                        if _g_pids or _g_hwnds:
+                            d_api.restore_minimized_agent_hwnds_behind(pids=_g_pids, hwnds=_g_hwnds)
+                    except Exception:
+                        pass
+                res = self.cua.call_tool(act, clean_args)
+                if act == "apps" and clean_args.get("select"):
+                    try:
+                        self._computer_selected_pid = int(clean_args.get("select") or 0)
+                    except Exception:
+                        self._computer_selected_pid = 0
+                    self._computer_selected_hwnds.clear()
+                    if self._computer_selected_pid > 0:
+                        if isinstance(res, dict) and isinstance(res.get("windows"), list):
+                            for _w in res.get("windows") or []:
+                                if isinstance(_w, dict) and _w.get("window_id"):
+                                    try:
+                                        self._computer_selected_hwnds.add(int(_w["window_id"]))
+                                    except Exception:
+                                        pass
+                        if not self._computer_selected_hwnds and d_api is not None and hasattr(d_api, "snapshot_visible_windows"):
+                            try:
+                                _fg, _wmap = d_api.snapshot_visible_windows()
+                                for _wh, _wp in _wmap.items():
+                                    if _wp == self._computer_selected_pid:
+                                        self._computer_selected_hwnds.add(int(_wh))
+                            except Exception:
+                                pass
+                if act == "kill_app" and clean_args.get("pid"):
+                    self._untrack_guard_from_params(clean_args)
+                    try:
+                        if int(clean_args.get("pid") or 0) == self._computer_selected_pid:
+                            self._computer_selected_pid = 0
+                            self._computer_selected_hwnds.clear()
+                    except Exception:
+                        pass
+                elif act == "end_session":
+                    self._computer_selected_pid = 0
+                    self._computer_selected_hwnds.clear()
+                    d_api = getattr(self, "desktop_api", None)
+                    if d_api is not None and hasattr(d_api, "untrack_agent_windows"):
+                        d_api.untrack_agent_windows(clear_all=True)
             if act == "set_config":
                 self._cua_cache_ts = 0.0
             self._note_agent_browser(act, clean_args, res)
@@ -1272,28 +1957,544 @@ class ControlBridgeRuntime:
             if not target:
                 return {"success": False, "error": "Missing app target/name/path."}
             args = {"path": target} if (":\\" in target or "/" in target or target.endswith(".app")) else {"name": target}
-            return self.cua.call_tool("launch_app", args)
+            bg_enabled = bool(getattr(self.cfg, "agent_background_launch", True))
+            has_win32_guard = (sys.platform == "win32" and getattr(self, "desktop_api", None) is not None and hasattr(self.desktop_api, "snapshot_visible_windows"))
+            if bg_enabled and str(params.get("delivery_mode") or "").lower() != "foreground" and not has_win32_guard:
+                args["start_minimized"] = True
+            return self._call_launch_with_background_guard("launch_app", args)
         if act == "close_app":
             if params.get("pid"):
-                return self.cua.call_tool("kill_app", {"pid": int(params["pid"])})
+                pid_val = int(params["pid"])
+                self._untrack_guard_from_params({"pid": pid_val})
+                return self.cua.call_tool("kill_app", {"pid": pid_val})
             target = str(params.get("target") or params.get("name") or "").strip().lower()
             apps = self.cua.call_tool("list_windows", {"on_screen_only": False})
             for w in apps.get("windows") or []:
                 if target and (target in str(w.get("app_name", "")).lower() or target in str(w.get("title", "")).lower()):
-                    return self.cua.call_tool("kill_app", {"pid": int(w["pid"])})
+                    pid_val = int(w["pid"])
+                    self._untrack_guard_from_params({"pid": pid_val, "window_id": w.get("window_id")})
+                    return self.cua.call_tool("kill_app", {"pid": pid_val})
             return {"success": False, "error": f"No running window matched '{target}'."}
         if act == "type":
             clean = {k: v for k, v in params.items() if k not in ("source", "press_enter")}
-            res = self.cua.call_tool("type_text", clean)
-            if res.get("success") and params.get("press_enter"):
-                self.cua.call_tool("press_key", {"key": "return", "scope": "desktop"})
-            return res
+            if params.get("press_enter"):
+                clean["enter"] = True
+            return self._call_with_action_background_guard("type_text", clean)
         if act == "wait":
             secs = float(params.get("duration_sec", params.get("duration", params.get("seconds", 1.0))))
             time.sleep(max(0.0, min(secs, 30.0)))
             return self.cua.legacy_desktop_capture()
 
         return {"success": False, "error": f"Unknown action: {act}"}
+
+    def _untrack_guard_from_params(self, args: dict[str, Any], *, claim: bool = False) -> None:
+        d_api = getattr(self, "desktop_api", None)
+        if d_api is None or not hasattr(d_api, "untrack_agent_windows"):
+            return
+        pids: set[int] = set()
+        hwnds: set[int] = set()
+        for src in (args, args.get("target") if isinstance(args.get("target"), dict) else {}):
+            if not isinstance(src, dict):
+                continue
+            if src.get("pid"):
+                try:
+                    pids.add(int(src["pid"]))
+                except Exception:
+                    pass
+            if src.get("window_id"):
+                try:
+                    hwnds.add(int(src["window_id"]))
+                except Exception:
+                    pass
+        if pids or hwnds:
+            d_api.untrack_agent_windows(pids=pids, hwnds=hwnds, claim=claim)
+
+    def _call_launch_with_background_guard(self, tool_name: str, clean_args: dict[str, Any]) -> dict[str, Any]:
+        bg_enabled = bool(getattr(self.cfg, "agent_background_launch", True))
+        want_fg = (str(clean_args.get("delivery_mode") or "").strip().lower() == "foreground") or bool(clean_args.get("foreground_fallback"))
+        d_api = getattr(self, "desktop_api", None)
+        can_guard = bool(bg_enabled and not want_fg and sys.platform == "win32" and d_api is not None and hasattr(d_api, "snapshot_visible_windows"))
+
+        if not can_guard:
+            return self.cua.call_tool(tool_name, clean_args)
+
+        prev_fg, before_map = d_api.snapshot_visible_windows()
+        _disc_sec = 6.0 if tool_name in ("browser_prepare", "browser") else 4.0
+        d_api.begin_agent_launch_capture(prev_fg, before_map, is_launch=True, discover_sec=_disc_sec)
+        found_pids: set[int] = set()
+        found_hwnds: set[int] = set()
+        retried_guarded = False
+        res: dict[str, Any] = {}
+        try:
+            res = self.cua.call_tool(tool_name, clean_args)
+            err_blob = f"{res.get('code') or ''} {res.get('error') or ''} {res.get('text') or ''}".lower()
+            if tool_name == "launch_app" and not res.get("success") and "background_unavailable" in err_blob and clean_args.get("start_minimized"):
+                retry_args = {k: v for k, v in clean_args.items() if k != "start_minimized"}
+                res = self.cua.call_tool("launch_app", retry_args)
+                retried_guarded = True
+
+            def _collect_ids(obj: Any) -> None:
+                if isinstance(obj, dict):
+                    for pk in ("pid", "prepared_pid", "owner_pid", "listener_pid"):
+                        if obj.get(pk):
+                            try:
+                                found_pids.add(int(obj[pk]))
+                            except Exception:
+                                pass
+                    for wk in ("window_id", "hwnd"):
+                        if obj.get(wk):
+                            try:
+                                found_hwnds.add(int(obj[wk]))
+                            except Exception:
+                                pass
+                    for v in obj.values():
+                        if isinstance(v, (dict, list)):
+                            _collect_ids(v)
+                elif isinstance(obj, list):
+                    for item in obj:
+                        _collect_ids(item)
+
+            _collect_ids(res)
+            if res.get("success") and hasattr(d_api, "restore_minimized_agent_hwnds_behind"):
+                try:
+                    # Wait briefly if window is just appearing, then un-minimize silently behind user windows
+                    time.sleep(0.12)
+                    d_api.restore_minimized_agent_hwnds_behind(
+                        pids=found_pids,
+                        hwnds=found_hwnds,
+                        before_hwnds=set(before_map.keys()),
+                        require_launched=False,
+                    )
+                except Exception:
+                    pass
+        finally:
+            d_api.finish_agent_launch_capture(
+                pids=found_pids,
+                hwnds=found_hwnds,
+                prev_fg=prev_fg,
+                settle_sec=2.6,
+                is_launch=True,
+            )
+
+        if res.get("success"):
+            res["background_guarded"] = True
+            if retried_guarded:
+                self.log("התוכנה הופעלה ברקע תחת שומר החלונות (ללא גניבת פוקוס)")
+        return res
+
+    def _call_with_action_background_guard(self, tool_name: str, clean_args: dict[str, Any]) -> dict[str, Any]:
+        bg_enabled = bool(getattr(self.cfg, "agent_background_launch", True))
+        want_fg = (str(clean_args.get("delivery_mode") or "").strip().lower() == "foreground") or bool(clean_args.get("foreground_fallback"))
+        if tool_name == "computer" and isinstance(clean_args.get("actions"), list):
+            for st in clean_args["actions"]:
+                if isinstance(st, dict) and (str(st.get("delivery_mode") or "").lower() == "foreground" or bool(st.get("foreground_fallback"))):
+                    want_fg = True
+                    break
+        if tool_name == "run_steps" and isinstance(clean_args.get("steps"), list):
+            for st in clean_args["steps"]:
+                if isinstance(st, dict):
+                    for inner in st.values():
+                        if isinstance(inner, dict) and (str(inner.get("delivery_mode") or "").lower() == "foreground" or bool(inner.get("foreground_fallback"))):
+                            want_fg = True
+                            break
+        d_api = getattr(self, "desktop_api", None)
+        can_guard = bool(bg_enabled and not want_fg and sys.platform == "win32" and d_api is not None and hasattr(d_api, "snapshot_visible_windows"))
+        if not can_guard:
+            return self.cua.call_tool(tool_name, clean_args)
+
+        target_hwnds: set[int] = set()
+        def _collect_target_hwnds(obj: Any) -> None:
+            if isinstance(obj, dict):
+                for wk in ("window_id", "hwnd", "window"):
+                    v = obj.get(wk)
+                    if isinstance(v, int) and v > 0:
+                        target_hwnds.add(v)
+                for v in obj.values():
+                    if isinstance(v, (dict, list)):
+                        _collect_target_hwnds(v)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _collect_target_hwnds(item)
+        _collect_target_hwnds(clean_args)
+
+        prev_fg, before_map = d_api.snapshot_visible_windows()
+        if tool_name == "computer":
+            if self._computer_selected_hwnds:
+                target_hwnds.update(h for h in self._computer_selected_hwnds if h in before_map)
+            if not target_hwnds and self._computer_selected_pid > 0:
+                for bh, bp in before_map.items():
+                    if bp == self._computer_selected_pid:
+                        target_hwnds.add(bh)
+        if hasattr(d_api, "restore_minimized_agent_hwnds_behind") and (target_hwnds or self._computer_selected_pid > 0):
+            try:
+                _m_pids = {self._computer_selected_pid} if (tool_name == "computer" and self._computer_selected_pid > 0) else None
+                d_api.restore_minimized_agent_hwnds_behind(pids=_m_pids, hwnds=target_hwnds or None)
+            except Exception:
+                pass
+
+        def _resolve_bg_hwnd(args_obj: Any, fallback_hwnds: set[int]) -> int:
+            local_hwnds: list[int] = []
+            local_pids: list[int] = []
+            if isinstance(args_obj, dict):
+                for src in (args_obj, args_obj.get("target") if isinstance(args_obj.get("target"), dict) else None):
+                    if not isinstance(src, dict):
+                        continue
+                    for wk in ("window_id", "hwnd", "window"):
+                        v = src.get(wk)
+                        if isinstance(v, int) and v > 0:
+                            local_hwnds.append(v)
+                    pv = src.get("pid")
+                    if isinstance(pv, int) and pv > 0:
+                        local_pids.append(pv)
+            for h in local_hwnds:
+                if h in before_map:
+                    return h
+            if local_hwnds:
+                return local_hwnds[0]
+            for h in fallback_hwnds:
+                if h in before_map:
+                    return h
+            if fallback_hwnds:
+                return next(iter(fallback_hwnds))
+            for pid_cand in local_pids:
+                for bh, bp in before_map.items():
+                    if bp == pid_cand:
+                        return bh
+            return 0
+
+        resolved_bg_hwnd = _resolve_bg_hwnd(clean_args, target_hwnds)
+        has_win32_bg = hasattr(d_api, "deliver_background_text") and hasattr(d_api, "deliver_background_key") and hasattr(d_api, "deliver_background_hotkey")
+
+        d_api.begin_agent_launch_capture(prev_fg, before_map, target_hwnds=target_hwnds, is_launch=False, discover_sec=1.5)
+        try:
+            if has_win32_bg and tool_name == "type_text" and resolved_bg_hwnd and not clean_args.get("element_token"):
+                res = d_api.deliver_background_text(
+                    resolved_bg_hwnd,
+                    str(clean_args.get("text") or ""),
+                    press_enter=bool(clean_args.get("enter")),
+                )
+            elif has_win32_bg and tool_name == "press_key" and resolved_bg_hwnd:
+                res = d_api.deliver_background_key(
+                    resolved_bg_hwnd,
+                    str(clean_args.get("key") or ""),
+                    repeat=int(clean_args.get("repeat") or 1),
+                )
+            elif has_win32_bg and tool_name == "hotkey" and resolved_bg_hwnd:
+                res = d_api.deliver_background_hotkey(
+                    resolved_bg_hwnd,
+                    clean_args.get("keys") or [],
+                )
+            elif (
+                has_win32_bg
+                and tool_name == "computer"
+                and resolved_bg_hwnd
+                and isinstance(clean_args.get("actions"), list)
+                and any(
+                    isinstance(st, dict)
+                    and (
+                        "insert" in st
+                        or "key" in st
+                        or "shortcut" in st
+                        or (isinstance(st.get("type"), dict) and "point" in st["type"] and "row" not in st["type"] and "name" not in st["type"])
+                    )
+                    for st in clean_args["actions"]
+                )
+            ):
+                res = self._execute_computer_with_win32_bg(d_api, resolved_bg_hwnd, clean_args)
+            elif (
+                has_win32_bg
+                and tool_name == "run_steps"
+                and isinstance(clean_args.get("steps"), list)
+                and any(
+                    isinstance(st, dict)
+                    and any(
+                        (k == "press_key" or k == "hotkey" or (k == "type_text" and isinstance(v, dict) and not v.get("element_token")))
+                        for k, v in st.items()
+                    )
+                    for st in clean_args["steps"]
+                )
+            ):
+                res = self._execute_run_steps_with_win32_bg(d_api, resolved_bg_hwnd, clean_args, _resolve_bg_hwnd, target_hwnds)
+            else:
+                res = self.cua.call_tool(tool_name, clean_args)
+                if (
+                    has_win32_bg
+                    and tool_name == "type_text"
+                    and resolved_bg_hwnd
+                    and not res.get("success")
+                    and str(res.get("code") or "").lower() == "background_unavailable"
+                ):
+                    res = d_api.deliver_background_text(
+                        resolved_bg_hwnd,
+                        str(clean_args.get("text") or ""),
+                        press_enter=bool(clean_args.get("enter")),
+                    )
+        except Exception:
+            d_api.finish_agent_launch_capture(prev_fg=prev_fg, settle_sec=0.5)
+            raise
+
+        new_hwnds: set[int] = set()
+        def _collect_res_hwnds(obj: Any) -> None:
+            if isinstance(obj, dict):
+                for wk in ("window_id", "hwnd"):
+                    v = obj.get(wk)
+                    if isinstance(v, int) and v > 0:
+                        new_hwnds.add(v)
+                for v in obj.values():
+                    if isinstance(v, (dict, list)):
+                        _collect_res_hwnds(v)
+            elif isinstance(obj, list):
+                for item in obj:
+                    _collect_res_hwnds(item)
+        _collect_res_hwnds(res)
+        if tool_name == "computer":
+            if clean_args.get("stop"):
+                self._computer_selected_pid = 0
+                self._computer_selected_hwnds.clear()
+            else:
+                import re as _re
+                txt = str((res or {}).get("text") or "")
+                parsed_comp_hwnds: set[int] = set()
+                m_win = _re.search(r"Windows:\s*", txt)
+                if m_win:
+                    try:
+                        wmap, _end = json.JSONDecoder().raw_decode(txt, m_win.end())
+                        if isinstance(wmap, dict):
+                            for wk in wmap.keys():
+                                if str(wk).isdigit():
+                                    parsed_comp_hwnds.add(int(wk))
+                    except Exception:
+                        pass
+                for m_cur in _re.finditer(r"\bwindow\s+(\d{3,})", txt):
+                    parsed_comp_hwnds.add(int(m_cur.group(1)))
+                if parsed_comp_hwnds:
+                    new_hwnds.update(parsed_comp_hwnds)
+                    self._computer_selected_hwnds.update(parsed_comp_hwnds)
+        d_api.finish_agent_launch_capture(hwnds=new_hwnds, prev_fg=prev_fg, settle_sec=1.2)
+        return res
+
+    def _execute_computer_with_win32_bg(self, d_api: Any, bg_hwnd: int, clean_args: dict[str, Any]) -> dict[str, Any]:
+        import re as _re
+
+        raw_actions = list(clean_args.get("actions") or [])
+        expanded: list[dict[str, Any]] = []
+        for st in raw_actions:
+            if not isinstance(st, dict):
+                continue
+            t_val = st.get("type")
+            if isinstance(t_val, dict) and "point" in t_val and "row" not in t_val and "name" not in t_val:
+                expanded.append({"click": {"point": t_val["point"]}})
+                expanded.append({"__win32_insert": str(t_val.get("value") or "")})
+            else:
+                expanded.append(st)
+
+        cur_view = clean_args.get("view")
+        base_opts: dict[str, Any] = {}
+        for k in ("query", "image_only", "replay", "wait_for", "wait_ms"):
+            if k in clean_args:
+                base_opts[k] = clean_args[k]
+
+        def _is_win32_step(st: dict[str, Any]) -> bool:
+            return ("insert" in st) or ("__win32_insert" in st) or ("key" in st) or ("shortcut" in st)
+
+        def _extract_view(res_obj: dict[str, Any]) -> Any:
+            txt = str((res_obj or {}).get("text") or "")
+            m_v = _re.search(r"Current view\s+(\d+)", txt)
+            return int(m_v.group(1)) if m_v else None
+
+        step_logs: list[str] = []
+        total_steps = len(expanded)
+        ok_steps = 0
+        cua_seg: list[dict[str, Any]] = []
+        last_cua_res: dict[str, Any] | None = None
+        last_was_win32 = False
+        idx = 0
+
+        def _flush_cua(is_final_seg: bool = False) -> tuple[bool, dict[str, Any] | None]:
+            nonlocal cur_view, ok_steps, last_cua_res
+            if not cua_seg:
+                return True, None
+            cua_args: dict[str, Any] = {"actions": list(cua_seg)}
+            if cur_view is not None:
+                cua_args["view"] = cur_view
+            if "query" in base_opts and is_final_seg:
+                cua_args["query"] = base_opts["query"]
+            if "image_only" in base_opts and is_final_seg:
+                cua_args["image_only"] = base_opts["image_only"]
+            if "replay" in base_opts and is_final_seg:
+                cua_args["replay"] = base_opts["replay"]
+            if is_final_seg:
+                if "wait_for" in base_opts:
+                    cua_args["wait_for"] = base_opts["wait_for"]
+                if "wait_ms" in base_opts:
+                    cua_args["wait_ms"] = base_opts["wait_ms"]
+            seg_len = len(cua_seg)
+            cua_seg.clear()
+            r = self.cua.call_tool("computer", cua_args)
+            nv = _extract_view(r)
+            if nv is not None:
+                cur_view = nv
+            last_cua_res = r
+            r_txt = str((r or {}).get("text") or "")
+            if not (r or {}).get("success"):
+                return False, r
+            ok_steps += seg_len
+            first_line = r_txt.splitlines()[0] if r_txt else f"{seg_len}/{seg_len} OK"
+            step_logs.append(f"batch({seg_len}): {first_line}")
+            return True, r
+
+        for pos, st in enumerate(expanded):
+            is_last = (pos == total_steps - 1)
+            if not _is_win32_step(st):
+                cua_seg.append(st)
+                last_was_win32 = False
+                if is_last:
+                    ok_seg, seg_res = _flush_cua(is_final_seg=True)
+                    if not ok_seg and seg_res is not None:
+                        return seg_res
+                continue
+
+            if cua_seg:
+                ok_seg, seg_res = _flush_cua(is_final_seg=False)
+                if not ok_seg and seg_res is not None:
+                    return seg_res
+
+            idx += 1
+            if "insert" in st or "__win32_insert" in st:
+                val = str(st.get("__win32_insert") if "__win32_insert" in st else st.get("insert") or "")
+                wr = d_api.deliver_background_text(bg_hwnd, val)
+                lbl = f"insert ({len(val)} chars)"
+            elif "key" in st:
+                k_name = str(st.get("key") or "")
+                wr = d_api.deliver_background_key(bg_hwnd, k_name)
+                lbl = f"key {k_name}"
+            else:
+                sc_name = str(st.get("shortcut") or "")
+                wr = d_api.deliver_background_hotkey(bg_hwnd, sc_name)
+                lbl = f"shortcut {sc_name}"
+
+            last_was_win32 = True
+            if not wr.get("success"):
+                return {
+                    "success": False,
+                    "status": "error",
+                    "tool": "computer",
+                    "text": f"{ok_steps}/{total_steps} OK. {lbl} failed: {wr.get('error') or 'unknown error'}",
+                    "error": wr.get("error") or f"{lbl} failed",
+                }
+            ok_steps += 1
+            step_logs.append(f"{ok_steps}. {lbl} ok ({wr.get('route')})")
+
+        if last_was_win32 or last_cua_res is None:
+            settle = min(0.35, max(0.08, float(clean_args.get("wait_ms") or 120) / 1000.0))
+            time.sleep(settle)
+            refresh_args: dict[str, Any] = {}
+            if "query" in clean_args:
+                refresh_args["query"] = clean_args["query"]
+            if "image_only" in clean_args:
+                refresh_args["image_only"] = clean_args["image_only"]
+            if "replay" in clean_args:
+                refresh_args["replay"] = clean_args["replay"]
+            final_res = self.cua.call_tool("computer", refresh_args)
+            prev_txt = str((final_res or {}).get("text") or "")
+            header = f"{ok_steps}/{total_steps} OK (background Win32)\n" + "\n".join(step_logs)
+            final_res["text"] = header + ("\n" + prev_txt if prev_txt else "")
+            final_res["success"] = True
+            final_res["status"] = "ok"
+            return final_res
+
+        if step_logs and len(step_logs) > 1:
+            prev_txt = str((last_cua_res or {}).get("text") or "")
+            last_cua_res["text"] = "\n".join(step_logs[:-1]) + ("\n" + prev_txt if prev_txt else "")
+        return last_cua_res
+
+    def _execute_run_steps_with_win32_bg(
+        self,
+        d_api: Any,
+        default_hwnd: int,
+        clean_args: dict[str, Any],
+        resolve_fn: Any,
+        target_hwnds: set[int],
+    ) -> dict[str, Any]:
+        steps = [st for st in (clean_args.get("steps") or []) if isinstance(st, dict)]
+        cua_seg: list[dict[str, Any]] = []
+        logs: list[str] = []
+        last_res: dict[str, Any] = {"success": True, "status": "ok", "tool": "run_steps"}
+
+        def _flush_cua_steps() -> bool:
+            nonlocal last_res
+            if not cua_seg:
+                return True
+            r = self.cua.call_tool("run_steps", {"steps": list(cua_seg)})
+            cua_seg.clear()
+            last_res = r
+            if r.get("text"):
+                logs.append(str(r["text"]))
+            return bool(r.get("success"))
+
+        for st in steps:
+            keys_in_st = list(st.keys())
+            is_bg_kbd = False
+            if len(keys_in_st) == 1:
+                k0 = keys_in_st[0]
+                v0 = st[k0] if isinstance(st[k0], dict) else {}
+                if k0 in ("press_key", "hotkey") or (k0 == "type_text" and not v0.get("element_token")):
+                    is_bg_kbd = True
+            if not is_bg_kbd:
+                cua_seg.append(st)
+                continue
+
+            if not _flush_cua_steps():
+                return last_res
+
+            k0 = keys_in_st[0]
+            v0 = st[k0] if isinstance(st[k0], dict) else {}
+            shwnd = resolve_fn(v0, target_hwnds) or default_hwnd
+            if not shwnd:
+                r = self.cua.call_tool("run_steps", {"steps": [st]})
+                last_res = r
+                if r.get("text"):
+                    logs.append(str(r["text"]))
+                if not r.get("success"):
+                    return r
+                continue
+
+            if k0 == "type_text":
+                wr = d_api.deliver_background_text(shwnd, str(v0.get("text") or ""), press_enter=bool(v0.get("enter")))
+            elif k0 == "press_key":
+                mods = v0.get("modifiers")
+                if isinstance(mods, list) and mods and v0.get("key"):
+                    wr = d_api.deliver_background_hotkey(shwnd, [str(m) for m in mods] + [str(v0["key"])])
+                else:
+                    wr = d_api.deliver_background_key(shwnd, str(v0.get("key") or ""), repeat=int(v0.get("repeat") or 1))
+            else:
+                wr = d_api.deliver_background_hotkey(shwnd, v0.get("keys") or [])
+
+            last_res = wr
+            if not wr.get("success"):
+                return wr
+            logs.append(f"{k0}: ok ({wr.get('route')})")
+
+        if cua_seg:
+            if not _flush_cua_steps():
+                return last_res
+
+        obs = clean_args.get("observe")
+        if isinstance(obs, dict):
+            obs_args = dict(obs)
+            if default_hwnd and "window_id" not in obs_args:
+                obs_args["window_id"] = default_hwnd
+            if "pid" not in obs_args and clean_args.get("pid"):
+                obs_args["pid"] = clean_args["pid"]
+            if obs_args.get("pid") and obs_args.get("window_id"):
+                obs_res = self.cua.call_tool("get_window_state", obs_args)
+                if logs and obs_res.get("text"):
+                    obs_res["text"] = "\n".join(logs) + "\n" + str(obs_res["text"])
+                return obs_res
+
+        if logs:
+            last_res["text"] = "\n".join(logs)
+        return last_res
 
 
 def _cloud_auth_window_command(extra_args: list[str]) -> tuple[list[str], str]:
@@ -1674,6 +2875,7 @@ def make_handler(runtime: ControlBridgeRuntime):
                     confirmed = bool(body.get("confirmed", False))
                     res = runtime.policy.resolve_confirmation(cid, confirmed=confirmed)
                     if res.get("status") == "ok":
+                        runtime._notify_confirmation_resolved(cid, confirmed)
                         runtime.log(f"אישור פעולה ({cid}): {'אושר' if confirmed else 'נדחה'}")
                     self._send_json({"success": res.get("status") == "ok", **res})
                     return
@@ -2222,7 +3424,7 @@ def make_handler(runtime: ControlBridgeRuntime):
 
                     # 2. Server settings (also accept top-level toggles like auto_start_windows / minimize_to_tray)
                     srv = dict(body.get("server_config")) if isinstance(body.get("server_config"), dict) else {}
-                    for _top_key in ("auto_start_windows", "minimize_to_tray", "auto_close_agent_browser", "onboarding_completed", "studio_url", "safety_mode"):
+                    for _top_key in ("auto_start_windows", "minimize_to_tray", "auto_close_agent_browser", "focus_steal_policy", "task_complete_notify", "agent_background_launch", "onboarding_completed", "studio_url", "safety_mode", "voice_hotkey_enabled", "voice_hotkey_key", "voice_send_delay_ms", "voice_hotkey_global"):
                         if _top_key in body and _top_key not in srv:
                             srv[_top_key] = body[_top_key]
                     if srv.get("safety_mode") in ("safe", "full_access"):
@@ -2265,8 +3467,43 @@ def make_handler(runtime: ControlBridgeRuntime):
                             d_api.set_minimize_to_tray(mtt)
                     if "auto_close_agent_browser" in srv:
                         runtime.cfg.auto_close_agent_browser = bool(srv["auto_close_agent_browser"])
+                    if "focus_steal_policy" in srv:
+                        fp = str(srv["focus_steal_policy"] or "").strip().lower()
+                        if fp in ("ask", "allow", "block"):
+                            runtime.cfg.focus_steal_policy = fp
+                    if "task_complete_notify" in srv:
+                        runtime.cfg.task_complete_notify = bool(srv["task_complete_notify"])
+                    if "agent_background_launch" in srv:
+                        abg = bool(srv["agent_background_launch"])
+                        runtime.cfg.agent_background_launch = abg
+                        if not abg:
+                            d_api = getattr(runtime, "desktop_api", None)
+                            if d_api is not None and hasattr(d_api, "untrack_agent_windows"):
+                                d_api.untrack_agent_windows(clear_all=True, clear_claimed=True)
                     if "onboarding_completed" in srv:
                         runtime.cfg.onboarding_completed = bool(srv["onboarding_completed"])
+                    _voice_changed = False
+                    if "voice_hotkey_enabled" in srv:
+                        runtime.cfg.voice_hotkey_enabled = bool(srv["voice_hotkey_enabled"])
+                        _voice_changed = True
+                    if str(srv.get("voice_hotkey_key") or "").strip():
+                        runtime.cfg.voice_hotkey_key = str(srv["voice_hotkey_key"]).strip()[:64]
+                        _voice_changed = True
+                    if srv.get("voice_send_delay_ms") is not None:
+                        runtime.cfg.voice_send_delay_ms = max(500, min(4000, int(srv["voice_send_delay_ms"])))
+                        _voice_changed = True
+                    if "voice_hotkey_global" in srv:
+                        runtime.cfg.voice_hotkey_global = bool(srv["voice_hotkey_global"])
+                        _voice_changed = True
+                    if _voice_changed:
+                        d_api = getattr(runtime, "desktop_api", None)
+                        if d_api is not None and hasattr(d_api, "set_voice_hotkey_config"):
+                            d_api.set_voice_hotkey_config(
+                                enabled=runtime.cfg.voice_hotkey_enabled,
+                                key=runtime.cfg.voice_hotkey_key,
+                                delay_ms=runtime.cfg.voice_send_delay_ms,
+                                global_mode=runtime.cfg.voice_hotkey_global,
+                            )
 
                     save_config(runtime.cfg)
 

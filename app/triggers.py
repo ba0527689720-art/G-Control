@@ -165,6 +165,7 @@ class TriggerManager:
         log_fn: Callable[[str], None] | None = None,
         cloud_wait_fn: Callable[[float], bool] | None = None,
         on_trigger_dispatched: Callable[[str, str, str], None] | None = None,
+        dispatch_trigger_docked_fn: Callable[..., dict[str, Any]] | None = None,
     ):
         self.cfg = cfg
         self.account_pool = account_pool
@@ -173,6 +174,7 @@ class TriggerManager:
         self._log = log_fn or (lambda _m: None)
         self._cloud_wait_fn = cloud_wait_fn
         self._on_trigger_dispatched = on_trigger_dispatched
+        self._dispatch_docked_fn = dispatch_trigger_docked_fn
         self.store_path: Path = cfg.base_dir / "triggers.json"
         self._lock = threading.RLock()
         self._stop_ev = threading.Event()
@@ -579,24 +581,47 @@ class TriggerManager:
             elif self.account_pool is not None:
                 target_acc_id = self.account_pool.active_account_id
 
-            bridge = self._get_bridge(trg_acc_id or None, ensure_window=True)
             target_app_url = ""
             if self.account_pool is not None:
                 acc_obj = self.account_pool.resolve_account(trg_acc_id or None)
                 if acc_obj:
                     target_app_url = str(acc_obj.get("studio_url") or "").strip()
                     target_acc_id = str(acc_obj.get("id") or target_acc_id or "default")
-            res = bridge.dispatch_trigger_prompt(
-                prompt_to_send,
-                chat_mode=str(ct.get("mode") or "existing"),
-                chat_title=str(ct.get("chat_title") or ""),
-                bound_first_prompt=str(ct.get("bound_first_prompt") or ""),
-                on_bound_chat=_on_bound,
-                target_app_url=target_app_url,
-            )
+
+            # Prefer sending directly into the live docked chat WebView2 (works even when hidden in tray!)
+            # so the trigger message and reply appear right inside the chat the user actually watches.
+            res: dict[str, Any] | None = None
+            used_docked = False
+            if self._dispatch_docked_fn is not None:
+                try:
+                    d_res = self._dispatch_docked_fn(
+                        target_acc_id or "default",
+                        prompt_to_send,
+                        chat_mode=str(ct.get("mode") or "existing"),
+                        chat_title=str(ct.get("chat_title") or ""),
+                        bound_first_prompt=str(ct.get("bound_first_prompt") or ""),
+                        on_bound_chat=_on_bound,
+                    )
+                    if isinstance(d_res, dict) and d_res.get("handled"):
+                        res = d_res
+                        used_docked = True
+                except Exception as d_exc:
+                    self._log(f"מעבר לגיבוי רקע בטריגר {trg_name}: {d_exc}")
+
+            if res is None:
+                bridge = self._get_bridge(trg_acc_id or None, ensure_window=True)
+                res = bridge.dispatch_trigger_prompt(
+                    prompt_to_send,
+                    chat_mode=str(ct.get("mode") or "existing"),
+                    chat_title=str(ct.get("chat_title") or ""),
+                    bound_first_prompt=str(ct.get("bound_first_prompt") or ""),
+                    on_bound_chat=_on_bound,
+                    target_app_url=target_app_url,
+                )
+
             ok = bool(res.get("success"))
             err = "" if ok else str(res.get("error") or "הפעלת הצ׳אט נכשלה")
-            if ok and self._on_trigger_dispatched is not None:
+            if ok and not used_docked and self._on_trigger_dispatched is not None:
                 sel_title = str(res.get("selected_chat_title") or ct.get("chat_title") or "").strip()
                 c_mode = str(res.get("chat_mode") or ct.get("mode") or "existing").strip()
                 threading.Thread(

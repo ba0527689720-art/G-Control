@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import html as _html
 import os
 import re
 import subprocess
+import urllib.parse
 import sys
 import tempfile
 import threading
@@ -15,7 +17,9 @@ from typing import Any, Callable
 
 import requests
 
-from .config import APP_VERSION, UPDATE_URL
+from .config import APP_VERSION, UPDATE_URL, UPDATE_WEB_LATEST_URL, configure_system_ssl
+
+configure_system_ssl()
 
 
 def parse_version_tuple(version_str: str) -> tuple[int, ...]:
@@ -115,7 +119,63 @@ class UpdateManager:
                 "download": dict(self._download_state),
             }
 
+    def _check_via_github_web(self) -> dict[str, Any] | None:
+        """Fallback using github.com web HTML/redirect (bypasses api.github.com 60/hr IP rate limit)."""
+        headers = {
+            "User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) GeminiControl/{APP_VERSION}",
+            "Accept": "text/html,application/xhtml+xml",
+        }
+        try:
+            resp = requests.get(UPDATE_WEB_LATEST_URL, headers=headers, timeout=9, allow_redirects=True)
+            if resp.status_code >= 400:
+                return None
+            final_url = str(resp.url or "")
+            html_text = str(resp.text or "")
+            tag_match = re.search(r"/releases/tag/([^/?#\"<>]+)", final_url)
+            if not tag_match:
+                tag_match = re.search(r"/releases/tag/([^/?#\"<>]+)", html_text)
+            if not tag_match:
+                return None
+            tag_name = urllib.parse.unquote(tag_match.group(1)).strip()
+            if not tag_name or tag_name.lower() in ("new", "latest"):
+                return None
+            repo_base = UPDATE_WEB_LATEST_URL.rsplit("/releases/latest", 1)[0]
+            assets: list[dict[str, Any]] = []
+            for href in re.findall(r'href=["\u0027]([^"\u0027]+/releases/download/[^"\u0027]+\.exe)["\u0027]', html_text, re.IGNORECASE):
+                full = ("https://github.com" + href) if href.startswith("/") else href
+                name = urllib.parse.unquote(full.split("?", 1)[0].rsplit("/", 1)[-1])
+                assets.append({"name": name, "browser_download_url": full, "size": 0})
+            if not assets:
+                exp_url = f"{repo_base}/releases/expanded_assets/{urllib.parse.quote(tag_name)}"
+                try:
+                    exp_resp = requests.get(exp_url, headers=headers, timeout=9)
+                    if exp_resp.status_code == 200:
+                        for href in re.findall(r'href=["\u0027]([^"\u0027]+/releases/download/[^"\u0027]+\.exe)["\u0027]', exp_resp.text, re.IGNORECASE):
+                            full = ("https://github.com" + href) if href.startswith("/") else href
+                            name = urllib.parse.unquote(full.split("?", 1)[0].rsplit("/", 1)[-1])
+                            assets.append({"name": name, "browser_download_url": full, "size": 0})
+                except Exception:
+                    pass
+            if not assets:
+                return None
+            body_txt = ""
+            body_m = re.search(r'<div[^>]*class=["\u0027][^"\u0027]*markdown-body[^"\u0027]*["\u0027][^>]*>(.*?)</div>', html_text, re.IGNORECASE | re.DOTALL)
+            if body_m:
+                raw_inner = re.sub(r"<br\s*/?>|</p>|</li>", "\n", body_m.group(1), flags=re.IGNORECASE)
+                raw_inner = re.sub(r"<[^>]+>", "", raw_inner)
+                body_txt = _html.unescape(raw_inner).strip()
+            return {
+                "tag_name": tag_name,
+                "name": tag_name,
+                "body": body_txt,
+                "html_url": f"{repo_base}/releases/tag/{urllib.parse.quote(tag_name)}",
+                "assets": assets,
+            }
+        except Exception:
+            return None
+
     def check_for_updates(self, manual: bool = False) -> dict[str, Any]:
+        configure_system_ssl()
         headers = {
             "User-Agent": f"GeminiControl/{APP_VERSION} (Windows)",
             "Accept": "application/vnd.github+json",
@@ -136,23 +196,21 @@ class UpdateManager:
             "checked_at": time.time(),
             "message": "אתה על הגרסה העדכנית",
         }
+        data: dict[str, Any] | None = None
         try:
             resp = requests.get(UPDATE_URL, headers=headers, timeout=8)
-            if resp.status_code == 404:
-                with self._lock:
-                    self._last_check = dict(silent_uptodate)
-                return self.get_status()
-            if resp.status_code >= 400:
-                with self._lock:
-                    self._last_check = dict(silent_uptodate)
-                return self.get_status()
-            data = resp.json()
-            if not isinstance(data, dict):
-                with self._lock:
-                    self._last_check = dict(silent_uptodate)
-                return self.get_status()
+            if resp.status_code == 200:
+                parsed = resp.json()
+                if isinstance(parsed, dict):
+                    data = parsed
+            elif resp.status_code == 404:
+                data = None
         except Exception:
-            # Offline / DNS / timeout: quietly behave as up-to-date without error popups
+            data = None
+
+        if data is None:
+            data = self._check_via_github_web()
+        if not isinstance(data, dict):
             with self._lock:
                 self._last_check = dict(silent_uptodate)
             return self.get_status()
@@ -212,7 +270,7 @@ class UpdateManager:
 
         tmp_root = Path(tempfile.gettempdir()) / "GeminiControl_Updates"
         tmp_root.mkdir(parents=True, exist_ok=True)
-        fname = _sanitize_filename(asset_name or f"Setup_GeminiControl_v{ver or latest}.exe")
+        fname = _sanitize_filename(asset_name or f"Setup_GeminiControl_v{ver or APP_VERSION}.exe")
         dest_path = (tmp_root / fname).resolve()
 
         with self._lock:

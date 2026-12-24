@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import enum
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -28,8 +29,10 @@ class ToolConfirmation(BaseModel):
 
     model_config = ConfigDict(populate_by_name=True)
 
-    confirmation_id: str = Field(default_factory=lambda: f"conf_{uuid.uuid4().hex[:12]}")
+    confirmation_id: str = Field(default_factory=lambda: f"conf_{uuid.uuid4().hex[:11]}")
     tool_name: str = ""
+    kind: str = "safe_mode"
+    title_he: str | None = None
     hint: str = ""
     confirmed: bool = False
     rejected: bool = False
@@ -69,8 +72,6 @@ READ_ONLY_TOOLS = {
     "get_recording_state",
     "parse_visual_regions",
     "debug_window_info",
-    "list_directory",
-    "get_accessibility_tree",
     "screenshot",
     "inspect_ui",
     "wait",
@@ -90,6 +91,9 @@ READ_ONLY_TOOLS = {
     "check_for_update",
     "start_session",
     "end_session",
+    "summary",
+    "task_summary",
+    "ask_user",
 }
 
 MUTATING_ENV_TOOLS = {
@@ -107,16 +111,103 @@ MUTATING_ENV_TOOLS = {
 }
 
 SAFE_CONFIRM_TOOLS = MUTATING_ENV_TOOLS | {
-    "click", "double_click", "right_click", "drag", "type_text", "type_text_chars",
+    "computer", "browser", "recording",
+    "click", "double_click", "right_click", "drag", "type_text",
     "set_value", "press_key", "hotkey", "launch_app", "kill_app", "invoke_menu",
     "run_steps", "run_script", "clipboard_write", "set_window_frame", "scroll",
     "open_app", "close_app", "type", "click_point", "drag_point", "move_point",
-    "bring_to_front", "point", "start_recording", "replay_trajectory",
-    "install_extension", "install_ffmpeg", "set_config", "set_policy",
+    "bring_to_front", "point", "start_recording",
+    "install_extension", "set_config", "set_policy",
     "create_account", "update_account", "delete_account", "switch_account",
     "open_account_login", "account_chat_send", "account_chat_navigate", "account_chat_eval",
     "create_trigger", "update_trigger", "delete_trigger", "toggle_trigger", "run_trigger",
 }
+
+
+def detect_focus_steal(
+    tool_name: str,
+    args: dict[str, Any],
+    *,
+    agent_background_launch: bool = False,
+) -> tuple[bool, str]:
+    """Detect whether an action may steal window focus or move input to foreground."""
+    act = (tool_name or "").strip()
+    params = args if isinstance(args, dict) else {}
+    dm = str(params.get("delivery_mode") or "").strip().lower()
+    if dm == "foreground":
+        return True, f"הפעולה {act} מבקשת מצב חזית (delivery_mode=foreground)"
+    if bool(params.get("foreground_fallback")):
+        return True, f"הפעולה {act} מאפשרת מעבר אוטומטי לחזית (foreground_fallback)"
+
+    if act == "bring_to_front":
+        return True, "הבאת חלון לקדמה (bring_to_front)"
+    # In cua-driver v0.84.0+, only launch_app with start_minimized=True attempts silent background launch
+    # (and fails closed with background_unavailable if Windows denies the foreground lock).
+    # When agent_background_launch=True, our documented Win32 Agent Background Window Guard keeps
+    # agent-launched windows at HWND_BOTTOM behind the user window without stealing focus.
+    if act in ("launch_app", "open_app"):
+        if agent_background_launch:
+            return False, ""
+        if not bool(params.get("start_minimized")):
+            target = params.get("name") or params.get("path") or params.get("target") or params.get("app") or "יישום"
+            return True, f"הפעלת יישום בחלון גלוי על המסך ({target})"
+        return False, ""
+    if act == "apps":
+        launch_name = str(params.get("launch") or "").strip()
+        if launch_name and not agent_background_launch:
+            return True, f"הפעלת יישום בחלון גלוי על המסך ({launch_name})"
+        return False, ""
+    if act == "invoke_menu":
+        return False, ""
+    if act == "computer":
+        actions = params.get("actions")
+        if isinstance(actions, list):
+            for step in actions:
+                if isinstance(step, dict):
+                    if str(step.get("delivery_mode") or "").strip().lower() == "foreground" or bool(step.get("foreground_fallback")):
+                        return True, "אצוות computer כוללת שלב במצב חזית"
+        return False, ""
+    if act == "run_steps":
+        steps = params.get("steps")
+        if isinstance(steps, list):
+            for step in steps:
+                if isinstance(step, dict):
+                    sub_args = step.get("args") if isinstance(step.get("args"), dict) else step
+                    if str(sub_args.get("delivery_mode") or "").strip().lower() == "foreground" or bool(sub_args.get("foreground_fallback")):
+                        return True, "אצוות run_steps כוללת שלב במצב חזית"
+        return False, ""
+    if act in ("point", "click_point", "move_point", "drag_point", "drag_and_drop"):
+        if dm != "background":
+            return True, f"פעולת עכבר גלובלית במסך ({act})"
+        return False, ""
+    if act in ("click", "double_click", "right_click", "scroll", "drag", "press_key", "hotkey", "type_text", "type"):
+        tgt = params.get("target") if isinstance(params.get("target"), dict) else None
+        is_desktop_target = bool(tgt and str(tgt.get("kind") or "").strip().lower() == "desktop")
+        has_window_scope = bool(
+            (tgt and (tgt.get("pid") is not None or tgt.get("window_id") is not None))
+            or params.get("pid") is not None
+            or params.get("window_id") is not None
+            or params.get("element_token")
+        )
+        if (is_desktop_target or not has_window_scope) and dm != "background":
+            return True, f"קלט ברמת שולחן העבודה ({act}) שעלול לגנוב פוקוס"
+    return False, ""
+
+
+def _is_packed_tool_read_only(tool_name: str, args: dict[str, Any]) -> bool:
+    """Determine whether a v0.82+ packed tool invocation is strictly read-only."""
+    if tool_name == "apps":
+        return not bool(str(args.get("launch") or "").strip())
+    if tool_name == "computer":
+        actions = args.get("actions")
+        return not (isinstance(actions, list) and len(actions) > 0)
+    if tool_name == "browser":
+        sub = str(args.get("action") or "").strip()
+        return sub in ("", "get_browser_state", "page")
+    if tool_name == "recording":
+        sub = str(args.get("action") or "").strip()
+        return sub in ("", "get_recording_state", "stop_recording")
+    return False
 
 
 class PolicyEngine:
@@ -136,6 +227,7 @@ class PolicyEngine:
         self._confirm_tools: set[str] = set(confirm_tools or []) - self._disabled_tools
         self._allowed_tools: set[str] = set(allowed_tools or []) - self._disabled_tools - self._confirm_tools
         self._pending: dict[str, ToolConfirmation] = {}
+        self._events: dict[str, threading.Event] = {}
 
     @property
     def mode(self) -> str:
@@ -236,32 +328,30 @@ class PolicyEngine:
 
         if requires_tool_confirm:
             hint = self._build_hint(tool_name, args, custom=True)
-            conf = ToolConfirmation(
-                tool_name=tool_name,
+            conf = self.create_pending_confirmation(
+                tool_name,
                 hint=hint,
-                confirmed=False,
+                kind="safe_mode",
+                title_he="נדרש אישור פעולה במצב בטוח",
                 payload={"tool": tool_name, "args": args},
             )
-            with self._lock:
-                self._pending[conf.confirmation_id] = conf
             return Decision.ASK_USER, conf
 
         if is_explicit_allowed:
             return Decision.APPROVE, None
 
-        if tool_name in READ_ONLY_TOOLS:
+        if tool_name in READ_ONLY_TOOLS or _is_packed_tool_read_only(tool_name, args):
             return Decision.APPROVE, None
 
-        if self.is_safe_default_ask(tool_name):
+        if tool_name == "apps" or self.is_safe_default_ask(tool_name):
             hint = self._build_hint(tool_name, args)
-            conf = ToolConfirmation(
-                tool_name=tool_name,
+            conf = self.create_pending_confirmation(
+                tool_name,
                 hint=hint,
-                confirmed=False,
+                kind="safe_mode",
+                title_he="נדרש אישור פעולה במצב בטוח",
                 payload={"tool": tool_name, "args": args},
             )
-            with self._lock:
-                self._pending[conf.confirmation_id] = conf
             return Decision.ASK_USER, conf
 
         return Decision.APPROVE, None
@@ -273,7 +363,70 @@ class PolicyEngine:
             return f"{prefix}: אישור משתמש לפני שינוי הקובץ '{args.get('path', '')}' ({tool_name})."
         if tool_name in ("Execute", "execute", "exec", "exec_async"):
             return f"{prefix}: אישור משתמש לפני הרצת פקודה: {str(args.get('command', ''))[:160]}"
+        if tool_name == "apps" and args.get("launch"):
+            return f"{prefix}: אישור משתמש לפני הפעלת אפליקציה '{args.get('launch')}'."
+        if tool_name == "computer" and isinstance(args.get("actions"), list):
+            return f"{prefix}: אישור משתמש לפני ביצוע {len(args.get('actions', []))} פעולות בחלון הפעיל."
+        if tool_name in ("browser", "recording") and args.get("action"):
+            return f"{prefix}: אישור משתמש לפני הפעלת {tool_name}.{args.get('action')}."
         return f"{prefix}: נדרש אישור משתמש להפעלת '{tool_name}'."
+
+    def create_pending_confirmation(
+        self,
+        tool_name: str,
+        *,
+        hint: str = "",
+        kind: str = "safe_mode",
+        title_he: str | None = None,
+        payload: dict[str, Any] | None = None,
+    ) -> ToolConfirmation:
+        conf = ToolConfirmation(
+            tool_name=str(tool_name or ""),
+            kind=str(kind or "safe_mode"),
+            title_he=title_he,
+            hint=str(hint or ""),
+            confirmed=False,
+            rejected=False,
+            payload=payload,
+        )
+        with self._lock:
+            self._pending[conf.confirmation_id] = conf
+            self._events[conf.confirmation_id] = threading.Event()
+        return conf
+
+    def wait_for_confirmation(
+        self,
+        confirmation_id: str,
+        *,
+        timeout_s: float = 45.0,
+        stop_check: Any = None,
+    ) -> bool | None:
+        with self._lock:
+            conf = self._pending.get(confirmation_id)
+            ev = self._events.get(confirmation_id)
+            if conf and conf.confirmed:
+                return True
+            if conf and conf.rejected:
+                return False
+            if ev is None:
+                ev = threading.Event()
+                self._events[confirmation_id] = ev
+        deadline = time.time() + max(1.0, float(timeout_s or 45.0))
+        while True:
+            if ev.wait(timeout=0.25):
+                with self._lock:
+                    c2 = self._pending.get(confirmation_id)
+                    if c2 and c2.confirmed:
+                        return True
+                    return False
+            if callable(stop_check):
+                try:
+                    if stop_check():
+                        return False
+                except Exception:
+                    pass
+            if time.time() >= deadline:
+                return None
 
     def resolve_confirmation(self, confirmation_id: str, *, confirmed: bool) -> dict[str, Any]:
         with self._lock:
@@ -282,6 +435,9 @@ class PolicyEngine:
                 return {"status": "error", "error": f"Confirmation ID not found: {confirmation_id}"}
             conf.confirmed = bool(confirmed)
             conf.rejected = not bool(confirmed)
+            ev = self._events.get(confirmation_id)
+            if ev is not None:
+                ev.set()
             return {"status": "ok", "confirmation": conf.model_dump()}
 
     def list_pending(self) -> list[dict[str, Any]]:

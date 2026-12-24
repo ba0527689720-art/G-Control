@@ -75,209 +75,106 @@ def build_tool_declarations() -> list[dict[str, Any]]:
                 "required": ["command"],
             },
         },
-        # --- Cua Driver official surface (no standalone screenshot tool) ---
+        # --- Cua Driver v0.84.0 Packed Desktop Surface ---
         {
             "type": "function",
-            "name": "list_windows",
-            "description": "List open desktop windows with pid and window_id via cua-driver.",
+            "name": "apps",
+            "description": "List apps with visible windows ({}), select one for computer ({\"select\":PID}), or launch and select one ({\"launch\":\"Name\"}). Selecting an app ends the current view.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pid": {"type": "integer"},
-                    "on_screen_only": {"type": "boolean"},
+                    "select": {"type": "integer", "description": "PID of the app to select for computer."},
+                    "launch": {"type": "string", "description": "App name, path, or AUMID to launch and select."},
                 },
             },
         },
         {
             "type": "function",
-            "name": "get_window_state",
-            "description": "Observe a native window accessibility tree and/or capture via cua-driver.",
+            "name": "computer",
+            "description": "Observe and control the app selected with apps (WGC live capture + single-use view). Start with {}. Send up to 12 actions in {\"view\":N,\"actions\":[...]} using row, name, or point [x,y]. Actions: click, double_click, right_click, type, set, insert, key, shortcut, scroll, drag, hover, expect. Pass {\"stop\":true} to clear selection.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "pid": {"type": "integer"},
-                    "window_id": {"type": "integer"},
-                    "session": {"type": "string"},
-                    "query": {"type": "string"},
-                    "include_accessibility_tree": {"type": "boolean"},
-                    "include_screenshot": {"type": "boolean"},
-                    "tree_format": {"type": "string", "enum": ["markdown", "elements", "both"]},
-                },
-                "required": ["pid", "window_id"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "get_desktop_state",
-            "description": "Capture the full primary display via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "session": {"type": "string"},
-                    "screenshot_out_file": {"type": "string"},
-                    "max_image_dimension": {"type": "integer"},
+                    "view": {"type": "integer", "description": "Single-use view ID from the preceding computer observation."},
+                    "actions": {
+                        "type": "array",
+                        "maxItems": 12,
+                        "items": {"type": "object"},
+                        "description": "Up to 12 ordered actions (click, double_click, right_click, type, set, insert, key, shortcut, scroll, drag, hover, expect).",
+                    },
+                    "query": {"type": "string", "description": "Filter returned controls by substring (a|b for OR)."},
+                    "image_only": {"type": "boolean", "description": "Return screenshot without accessibility rows."},
+                    "window": {"type": "integer", "description": "Switch to a specific window_id of the selected app (pass without actions)."},
+                    "wait_for": {"type": "string", "enum": ["change", "window"]},
+                    "wait_ms": {"type": "integer"},
+                    "replay": {"type": "boolean"},
+                    "stop": {"type": "boolean"},
                 },
             },
         },
         {
             "type": "function",
-            "name": "zoom",
-            "description": "Zoom into a window region (x1,y1 to x2,y2) at full resolution via cua-driver.",
+            "name": "browser",
+            "description": "Inspect and act on web pages via Chromium CDP. action names one tool (get_browser_state, browser_prepare, browser_navigate, browser_click, browser_type, browser_select, browser_dialog, browser_set_input_files, browser_download, browser_pointer, browser_motion_policy, page) and arguments holds its input.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "window_id": {"type": "integer"},
-                    "pid": {"type": "integer"},
-                    "session": {"type": "string"},
-                    "x1": {"type": "number"},
-                    "y1": {"type": "number"},
-                    "x2": {"type": "number"},
-                    "y2": {"type": "number"},
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "page", "get_browser_state", "browser_prepare", "browser_navigate",
+                            "browser_motion_policy", "browser_click", "browser_type", "browser_select",
+                            "browser_dialog", "browser_set_input_files", "browser_download", "browser_pointer",
+                        ],
+                    },
+                    "arguments": {"type": "object"},
                 },
-                "required": ["window_id", "x1", "y1", "x2", "y2"],
+                "required": ["action"],
             },
         },
         {
             "type": "function",
-            "name": "click",
-            "description": "Click an element_token or coordinates in background/desktop target via cua-driver.",
+            "name": "recording",
+            "description": "Record actions and screenshots (start_recording, stop_recording, get_recording_state) only when requested.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "target": {"type": "object"},
-                    "delivery_mode": {"type": "string", "enum": ["background", "foreground"]},
-                    "element_token": {"type": "string"},
-                    "x": {"type": "number"},
-                    "y": {"type": "number"},
-                    "session": {"type": "string"},
+                    "action": {
+                        "type": "string",
+                        "enum": ["start_recording", "stop_recording", "get_recording_state"],
+                    },
+                    "arguments": {"type": "object"},
                 },
+                "required": ["action"],
             },
         },
         {
             "type": "function",
-            "name": "type_text",
-            "description": "Type text into a window/element via cua-driver.",
+            "name": "run_script",
+            "description": "Run sandboxed async JavaScript over the cua API when a flow needs loops, branches, retries, or cross-window reads in one call.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string"},
-                    "element_token": {"type": "string"},
-                    "target": {"type": "object"},
+                    "script": {"type": "string"},
                     "session": {"type": "string"},
                 },
+                "required": ["script"],
+            },
+        },
+        {
+            "type": "function",
+            "name": "clipboard_read",
+            "description": "Read clipboard text directly without Ctrl+C.",
+            "parameters": {"type": "object", "properties": {"include_text": {"type": "boolean"}}},
+        },
+        {
+            "type": "function",
+            "name": "clipboard_write",
+            "description": "Write text directly to the system clipboard.",
+            "parameters": {
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
                 "required": ["text"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "scroll",
-            "description": "Scroll a window or desktop region via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "direction": {"type": "string", "enum": ["up", "down", "left", "right"]},
-                    "amount": {"type": "integer"},
-                    "by": {"type": "string", "enum": ["line", "page"]},
-                    "target": {"type": "object"},
-                    "session": {"type": "string"},
-                },
-                "required": ["direction"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "get_browser_state",
-            "description": "Bind or snapshot a Chromium browser tab via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pid": {"type": "integer"},
-                    "window_id": {"type": "integer"},
-                    "target_id": {"type": "string"},
-                    "tab_id": {"type": "string"},
-                    "snapshot_format": {"type": "string", "enum": ["dom_refs_v1", "semantic_v2"]},
-                    "include_screenshot": {"type": "boolean"},
-                    "session": {"type": "string"},
-                },
-            },
-        },
-        {
-            "type": "function",
-            "name": "browser_prepare",
-            "description": "Attach cua-driver to a running Chromium window or isolated profile before browser actions.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "pid": {"type": "integer"},
-                    "window_id": {"type": "integer"},
-                    "strategy": {"type": "object"},
-                    "profile": {"type": "object"},
-                    "allow_launch": {"type": "boolean"},
-                    "session": {"type": "string"},
-                },
-            },
-        },
-        {
-            "type": "function",
-            "name": "browser_navigate",
-            "description": "Navigate an attached browser tab to an http/https URL via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target_id": {"type": "string"},
-                    "tab_id": {"type": "string"},
-                    "url": {"type": "string"},
-                    "session": {"type": "string"},
-                },
-                "required": ["target_id", "tab_id", "url"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "browser_click",
-            "description": "Click a semantic page ref in an exactly-bound browser tab via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target_id": {"type": "string"},
-                    "tab_id": {"type": "string"},
-                    "ref": {"type": "string"},
-                    "session": {"type": "string"},
-                },
-                "required": ["target_id", "tab_id"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "browser_type",
-            "description": "Type into a semantic page ref in an exactly-bound browser tab via cua-driver.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target_id": {"type": "string"},
-                    "tab_id": {"type": "string"},
-                    "ref": {"type": "string"},
-                    "text": {"type": "string"},
-                    "replace": {"type": "boolean"},
-                    "session": {"type": "string"},
-                },
-                "required": ["target_id", "tab_id", "ref", "text"],
-            },
-        },
-        {
-            "type": "function",
-            "name": "browser_set_input_files",
-            "description": "Assign 1 to 32 absolute local files to a <input type=file> semantic ref via CDP.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "target_id": {"type": "string"},
-                    "tab_id": {"type": "string"},
-                    "ref": {"type": "string"},
-                    "files": {"type": "array", "items": {"type": "string"}},
-                    "session": {"type": "string"},
-                },
-                "required": ["target_id", "tab_id", "ref", "files"],
             },
         },
     ]
@@ -379,9 +276,15 @@ class InteractionsAgentLoop:
         client = genai.Client(api_key=api_key)
         tools = build_tool_declarations()
         sys_inst = system_instruction or (
-            "You control a Windows workstation via cua-driver (MIT) and Google ADK EnvironmentToolset "
-            "(ReadFile, EditFile, WriteFile, Execute). Prefer ReadFile/EditFile over shell cat/sed, "
-            "and always use background cua-driver window/browser actions before foreground escalation."
+            "You control a Windows workstation via cua-driver v0.84.0 (MIT) and Google ADK EnvironmentToolset "
+            "(ReadFile, EditFile, WriteFile, Execute). Follow the official packed loop: "
+            "1) Prefer ReadFile/EditFile/WriteFile/Execute for files and shell tasks. "
+            "2) For GUI apps, call apps({}) to list windows, apps({\"select\":PID}) or apps({\"launch\":\"Name\"}) to pick the target, "
+            "then computer({}) for a screenshot, numbered controls, and a single-use view ID. "
+            "3) Batch all known actions (up to 12) in one computer({\"view\":N,\"actions\":[...]}) call using row, name, or point [x,y]; "
+            "avoid single-step round trips and verify outcomes at checkpoints. "
+            "4) Use browser({\"action\":...,\"arguments\":...}) for Chromium CDP pages, and run_script for loops/branches. "
+            "5) Keep background delivery as default and call computer({\"stop\":true}) when finished."
         )
 
         current_input: Any = prompt

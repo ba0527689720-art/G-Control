@@ -62,6 +62,21 @@ def _truncate(text: str, limit: int = MAX_OUTPUT_CHARS) -> str:
     return text[:limit] + f"\n... (truncated to {limit} chars)"
 
 
+def _win_hidden_subprocess_kwargs() -> dict[str, Any]:
+    """Prevent console subprocesses from flashing a window or stealing foreground focus on Windows."""
+    if sys.platform != "win32":
+        return {}
+    kw: dict[str, Any] = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)}
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0  # SW_HIDE
+        kw["startupinfo"] = si
+    except Exception:
+        pass
+    return kw
+
+
 def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
     """Terminate a process and all its children cleanly on Windows, macOS, and Linux."""
     if proc.poll() is not None:
@@ -71,6 +86,7 @@ def _kill_process_tree(proc: subprocess.Popen[Any]) -> None:
             ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
             capture_output=True,
             check=False,
+            **_win_hidden_subprocess_kwargs(),
         )
     else:
         try:
@@ -428,7 +444,9 @@ class LocalEnvironmentToolset:
             "encoding": "utf-8",
             "errors": "replace",
         }
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            popen_kwargs.update(_win_hidden_subprocess_kwargs())
+        else:
             popen_kwargs["start_new_session"] = True
         try:
             proc = subprocess.Popen(command, **popen_kwargs)
@@ -477,7 +495,9 @@ class LocalEnvironmentToolset:
             "errors": "replace",
             "bufsize": 1,
         }
-        if sys.platform != "win32":
+        if sys.platform == "win32":
+            popen_kwargs.update(_win_hidden_subprocess_kwargs())
+        else:
             popen_kwargs["start_new_session"] = True
         proc = subprocess.Popen(command, **popen_kwargs)
         task = BackgroundTask(task_id=task_id, command=command, cwd=str(work_dir), process=proc)
