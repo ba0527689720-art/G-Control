@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
 """Persistent MCP stdio client and bridge adapter for cua-driver (MIT-only, telemetry disabled).
 
-Cross-platform Windows + macOS + Linux adapter supporting all 63 verified cua-driver tools:
-- Observation: list_apps, list_windows, get_window_state, get_desktop_state, verify_state,
-  zoom, get_screen_size, get_cursor_position, debug_window_info, parse_visual_regions,
-  get_accessibility_tree
+Cross-platform Windows + macOS + Linux adapter aligned with cua-driver v0.84.0:
+- Packed v0.82+ MCP surface: apps, computer, browser, recording
+- Observation (unlisted callable): list_apps, list_windows, get_window_state, get_desktop_state,
+  verify_state, zoom, get_screen_size, get_cursor_position, debug_window_info, parse_visual_regions
 - Native actions: click, double_click, right_click, move_cursor, drag, scroll,
   type_text, set_value, press_key, hotkey, launch_app, kill_app, bring_to_front,
   set_window_frame, invoke_menu, clipboard_read, clipboard_write, run_steps, run_script
 - Cursor & Recording: set_agent_cursor_enabled, set_agent_cursor_motion, get_agent_cursor_state,
   set_agent_cursor_theme, set_agent_cursor_badge, start_recording, stop_recording,
-  get_recording_state, replay_trajectory, install_ffmpeg
+  get_recording_state
 - Browser actions: get_browser_state, browser_prepare, browser_navigate, browser_motion_policy,
   browser_click, browser_type, browser_select, browser_dialog, browser_set_input_files,
   browser_download, browser_pointer, page
@@ -33,6 +33,10 @@ from pathlib import Path
 from typing import Any
 
 CUA_TOOLS = {
+    "apps",
+    "computer",
+    "browser",
+    "recording",
     "list_apps",
     "list_windows",
     "get_window_state",
@@ -67,7 +71,6 @@ CUA_TOOLS = {
     "health_report",
     "get_config",
     "set_config",
-    "get_accessibility_tree",
     "zoom",
     "page",
     "get_browser_state",
@@ -84,8 +87,6 @@ CUA_TOOLS = {
     "start_recording",
     "stop_recording",
     "get_recording_state",
-    "replay_trajectory",
-    "install_ffmpeg",
     "start_session",
     "get_session",
     "list_sessions",
@@ -127,12 +128,14 @@ class CuaDriverAdapter:
 
     def _ensure_daemon_running(self, exe_path: str) -> None:
         try:
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             chk = subprocess.run(
                 [exe_path, "autostart", "status"],
                 capture_output=True,
                 text=True,
                 timeout=5,
                 check=False,
+                creationflags=cflags,
             )
             out = (chk.stdout or "").lower()
             if "registered (not running)" in out or ("not running" in out and "registered" in out):
@@ -142,6 +145,7 @@ class CuaDriverAdapter:
                     text=True,
                     timeout=8,
                     check=False,
+                    creationflags=cflags,
                 )
                 time.sleep(1.0)
         except Exception:
@@ -322,12 +326,14 @@ class CuaDriverAdapter:
     def telemetry_status(self) -> dict[str, Any]:
         try:
             exe_path = self._resolve_executable()
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             proc = subprocess.run(
                 [exe_path, "telemetry", "status"],
                 capture_output=True,
                 text=True,
                 timeout=5,
                 check=False,
+                creationflags=cflags,
             )
             return {
                 "success": proc.returncode == 0,
@@ -340,12 +346,14 @@ class CuaDriverAdapter:
     def doctor(self) -> dict[str, Any]:
         try:
             exe_path = self._resolve_executable()
+            cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
             proc = subprocess.run(
                 [exe_path, "doctor"],
                 capture_output=True,
                 text=True,
                 timeout=10,
                 check=False,
+                creationflags=cflags,
             )
             return {
                 "success": proc.returncode == 0,
@@ -374,7 +382,7 @@ class CuaDriverAdapter:
         res = self.call_tool("get_desktop_state", args)
         sw, sh = self.screen_dimensions()
         res["screen_resolution"] = {"width": sw, "height": sh}
-        if res.get("success") and out_path.exists():
+        if res.get("success") and not res.get("screenshot") and out_path.exists():
             raw_bytes = out_path.read_bytes()
             res["screenshot"] = base64.b64encode(raw_bytes).decode("ascii")
             res["screenshot_file_path"] = str(out_path)
@@ -417,7 +425,7 @@ class CuaDriverAdapter:
             py = round(ny)
         session = params.get("session")
         if action_name in ("move_point", "move_cursor") or params.get("type") == "hover":
-            args: dict[str, Any] = {"x": px, "y": py, "scope": "desktop"}
+            args: dict[str, Any] = {"x": px, "y": py, "target": {"kind": "desktop", "display_id": "primary"}}
             if session:
                 args["session"] = session
             return self.call_tool("move_cursor", args)

@@ -183,8 +183,104 @@ def _translate_en_to_he(text: str) -> str:
     return "\n".join(out_parts).strip() or clean
 
 
+_JS_FIND_PROMPT_HELPER = r"""
+const _GC_FIND_PROMPT_EL = () => {
+  const isExcluded = (el) => {
+    if (!el) return true;
+    try {
+      if (el.closest && el.closest(".monaco-editor, .monaco-mouse-cursor-text, .monaco-diff-editor, [data-gc-welcome='1']")) return true;
+    } catch (_) {}
+    const cls = String(el.className || "");
+    if (cls.includes("monaco-mouse-cursor-text") || cls.includes("ime-text-area")) return true;
+    const al = String((el.getAttribute && el.getAttribute("aria-label")) || "").toLowerCase();
+    if (al === "editor content" || al.includes("press alt+f1 for accessibility")) return true;
+    return false;
+  };
+  const isUsable = (el) => {
+    if (!el || isExcluded(el)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 20 || r.height < 10) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0) return false;
+    return true;
+  };
+  const pick = (sel) => {
+    try {
+      return Array.from(document.querySelectorAll(sel)).find(isUsable) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const pickHiddenSafe = (sel) => {
+    try {
+      return Array.from(document.querySelectorAll(sel)).find((el) => {
+        if (!el || isExcluded(el)) return false;
+        const cs = getComputedStyle(el);
+        return cs.display !== "none" && cs.visibility !== "hidden";
+      }) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  return (
+    pick(".input-container .prompt-textarea, .prompt-box-v2 .prompt-textarea, div.prompt-textarea[role='textbox'], ms-code-assistant-composer .prompt-textarea, ms-code-assistant-chat .prompt-textarea") ||
+    pick("ms-code-assistant-composer textarea, ms-code-assistant-chat textarea, textarea[aria-label*='Make changes' i], textarea[aria-label*='Ask' i], textarea[aria-label*='Type' i], textarea[placeholder*='Make changes' i], textarea[placeholder*='Ask' i], textarea[placeholder*='Type' i]") ||
+    pick("[contenteditable='plaintext-only'][role='textbox'], [contenteditable='true'][role='textbox'], [contenteditable=''][role='textbox'], [contenteditable='plaintext-only'][aria-multiline='true'], [contenteditable='true'][aria-multiline='true']") ||
+    pick("textarea[placeholder], textarea") ||
+    pickHiddenSafe(".input-container .prompt-textarea, .prompt-box-v2 .prompt-textarea, div.prompt-textarea[role='textbox'], ms-code-assistant-composer .prompt-textarea, ms-code-assistant-chat .prompt-textarea")
+  );
+};
+"""
+
+
 _JS_INSPECT_STATE = r"""
 (() => {
+  const _GC_FIND_PROMPT_EL = () => {
+  const isExcluded = (el) => {
+    if (!el) return true;
+    try {
+      if (el.closest && el.closest(".monaco-editor, .monaco-mouse-cursor-text, .monaco-diff-editor, [data-gc-welcome='1']")) return true;
+    } catch (_) {}
+    const cls = String(el.className || "");
+    if (cls.includes("monaco-mouse-cursor-text") || cls.includes("ime-text-area")) return true;
+    const al = String((el.getAttribute && el.getAttribute("aria-label")) || "").toLowerCase();
+    if (al === "editor content" || al.includes("press alt+f1 for accessibility")) return true;
+    return false;
+  };
+  const isUsable = (el) => {
+    if (!el || isExcluded(el)) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < 20 || r.height < 10) return false;
+    const cs = getComputedStyle(el);
+    if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0) return false;
+    return true;
+  };
+  const pick = (sel) => {
+    try {
+      return Array.from(document.querySelectorAll(sel)).find(isUsable) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  const pickHiddenSafe = (sel) => {
+    try {
+      return Array.from(document.querySelectorAll(sel)).find((el) => {
+        if (!el || isExcluded(el)) return false;
+        const cs = getComputedStyle(el);
+        return cs.display !== "none" && cs.visibility !== "hidden";
+      }) || null;
+    } catch (_) {
+      return null;
+    }
+  };
+  return (
+    pick(".input-container .prompt-textarea, .prompt-box-v2 .prompt-textarea, div.prompt-textarea[role='textbox'], ms-code-assistant-composer .prompt-textarea, ms-code-assistant-chat .prompt-textarea") ||
+    pick("ms-code-assistant-composer textarea, ms-code-assistant-chat textarea, textarea[aria-label*='Make changes' i], textarea[aria-label*='Ask' i], textarea[aria-label*='Type' i], textarea[placeholder*='Make changes' i], textarea[placeholder*='Ask' i], textarea[placeholder*='Type' i]") ||
+    pick("[contenteditable='plaintext-only'][role='textbox'], [contenteditable='true'][role='textbox'], [contenteditable=''][role='textbox'], [contenteditable='plaintext-only'][aria-multiline='true'], [contenteditable='true'][aria-multiline='true']") ||
+    pick("textarea[placeholder], textarea") ||
+    pickHiddenSafe(".input-container .prompt-textarea, .prompt-box-v2 .prompt-textarea, div.prompt-textarea[role='textbox'], ms-code-assistant-composer .prompt-textarea, ms-code-assistant-chat .prompt-textarea")
+  );
+};
   const href = String(location.href || "");
   if (href.includes("accounts.google.com") || href.includes("ServiceLogin")) {
     return {
@@ -201,9 +297,7 @@ _JS_INSPECT_STATE = r"""
     };
   }
 
-  const ta = document.querySelector('textarea[aria-label*="Type" i], textarea[aria-label*="Ask" i], textarea[placeholder], textarea');
-  const ce = !ta ? document.querySelector('[contenteditable="true"][role="textbox"]') : null;
-  const promptEl = ta || ce;
+  const promptEl = _GC_FIND_PROMPT_EL();
 
   const signInBtn = Array.from(document.querySelectorAll("button, a")).find((el) => {
     const t = (el.innerText || "").trim().toLowerCase();
@@ -282,7 +376,7 @@ _JS_INSPECT_STATE = r"""
     const txt = (micBtn.innerText || "").toLowerCase();
     micActive = pressed || /active|recording|listening|puls/.test(cls) || txt.includes("mic_off") || txt.includes("graphic_eq");
   }
-  const composerDraft = micActive ? String((ta ? ta.value : ce.innerText) || "").trim() : "";
+  const composerDraft = micActive ? String((promptEl.tagName === "TEXTAREA" || promptEl.tagName === "INPUT" ? promptEl.value : promptEl.innerText) || "").trim() : "";
 
   // Current Mode selector label inside composer
   let currentMode = "";
@@ -1215,99 +1309,176 @@ def _js_click_menu_item(target_title: str | None = None, pick_new: bool = False)
 """
 
 
-def _js_send_prompt(text: str) -> str:
+def _js_fill_prompt(text: str) -> str:
     payload = json.dumps(text)
-    return f"""
-(() => {{
-  const msg = {payload};
-  const ta = document.querySelector('textarea[aria-label*="Type" i], textarea[aria-label*="Ask" i], textarea[placeholder], textarea');
-  const ce = !ta ? document.querySelector('[contenteditable="true"][role="textbox"]') : null;
-  const el = ta || ce;
-  if (!el) return {{ ok: false, error: "תיבת הכתיבה בדף לא נמצאה עדיין" }};
+    return (
+        r"""
+(() => {
+  const msg = __PAYLOAD__;
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
+  if (!el) return { ok: false, error: "תיבת הכתיבה בדף לא נמצאה עדיין" };
+
+  const isTextarea = el.tagName === "TEXTAREA" || el.tagName === "INPUT";
+  const getVal = () => String((isTextarea ? el.value : (el.innerText || el.textContent)) || "");
 
   el.focus();
-  if (ta) {{
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-    if (setter) setter.call(ta, msg);
-    else ta.value = msg;
-    ta.dispatchEvent(new Event("input", {{ bubbles: true }}));
-    ta.dispatchEvent(new Event("change", {{ bubbles: true }}));
-  }} else if (ce) {{
-    ce.textContent = msg;
-    ce.dispatchEvent(new InputEvent("input", {{ bubbles: true, data: msg, inputType: "insertText" }}));
-  }}
+  if (isTextarea) {
+    const proto = el.tagName === "INPUT" ? window.HTMLInputElement.prototype : window.HTMLTextAreaElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+    if (setter) setter.call(el, msg);
+    else el.value = msg;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+  } else {
+    try {
+      const sel = window.getSelection();
+      if (sel) {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        sel.removeAllRanges();
+        sel.addRange(range);
+      }
+      if (document.execCommand) {
+        document.execCommand("selectAll", false, null);
+        document.execCommand("insertText", false, msg);
+      }
+    } catch (_) {}
+    if (!getVal().trim()) {
+      el.textContent = msg;
+      try {
+        el.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, data: msg, inputType: "insertText" }));
+      } catch (_) {}
+      try {
+        el.dispatchEvent(new InputEvent("input", { bubbles: true, data: msg, inputType: "insertText" }));
+      } catch (_) {
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+  }
 
-  // Find tight composer box around prompt input so we NEVER hit top-right "Submit bug"
-  let composerRoot = el.closest(".input-container, .bottom-container") || el.parentElement || document.body;
-  if (composerRoot === el.parentElement) {{
+  const inserted = getVal();
+  if (!inserted.trim()) {
+    return { ok: false, error: "לא ניתן היה להזין טקסט בתיבת הצ׳אט בדף" };
+  }
+  return {
+    ok: true,
+    tag: el.tagName,
+    cls: String(el.className || "").slice(0, 80),
+    isContentEditable: Boolean(el.isContentEditable),
+    insertedLen: inserted.trim().length,
+  };
+})()
+"""
+        .replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
+        .replace("__PAYLOAD__", payload)
+    )
+
+
+_JS_CLICK_SEND_BUTTON = r"""
+(() => {
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
+  if (!el) return { ok: false, error: "תיבת הכתיבה בדף לא נמצאה בעת השליחה" };
+
+  let composerRoot = el.closest(".input-container, .prompt-box-v2, .bottom-container") || el.parentElement || document.body;
+  if (composerRoot === el.parentElement) {
     let cur = el.parentElement;
-    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {{
+    for (let i = 0; i < 6 && cur && cur !== document.body; i++) {
       const r = cur.getBoundingClientRect();
-      if (r.height > 40 && r.height < 360 && cur.querySelectorAll("button").length >= 1) {{
+      if (r.height > 40 && r.height < 360 && cur.querySelectorAll("button").length >= 1) {
         composerRoot = cur;
-      }}
+      }
       if (r.height >= 360) break;
       cur = cur.parentElement;
-    }}
-  }}
+    }
+  }
 
+  const isEnabled = (b) => b && !b.disabled && b.getAttribute("aria-disabled") !== "true";
   const badRe = /bug|feedback|report|mic|voice|record|dictat|הקלט|מיקרופון|add|attach|upload|default|ברירת|מחדל|expand_more|keyboard_arrow_down|thumb|copy|redo|undo|stop|עצור/i;
   const er = el.getBoundingClientRect();
 
-  const findSendBtn = () => {{
-    const exactSend = composerRoot.querySelector("button.send-button:not(.running), ms-run-button button:not(.running)");
-    if (exactSend && !exactSend.disabled && exactSend.getAttribute("aria-disabled") !== "true") {{
-      return exactSend;
-    }}
-    const runArrowSend = Array.from(composerRoot.querySelectorAll("button.send-button, ms-run-button button")).find((b) => {{
-      if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
-      const txt = (b.innerText || "").toLowerCase();
-      return txt.includes("arrow_upward");
-    }});
-    if (runArrowSend) return runArrowSend;
-    const localBtns = Array.from(composerRoot.querySelectorAll(".buttons-row button, ms-run-button button, button"));
-    const candidates = localBtns.filter((b) => {{
-      if (b.closest("ms-add-media-menu, ms-mode-selector, ms-stt-button, [class*='bug'], [class*='feedback']")) return false;
-      if (b.disabled || b.getAttribute("aria-disabled") === "true") return false;
+  const exactSend = composerRoot.querySelector("button.send-button:not(.running), ms-run-button button:not(.running)");
+  if (exactSend && isEnabled(exactSend)) {
+    exactSend.click();
+    return { ok: true, clicked: true, via: "exact_send" };
+  }
+
+  const runArrowSend = Array.from(composerRoot.querySelectorAll("button.send-button, ms-run-button button")).find((b) => {
+    if (!isEnabled(b)) return false;
+    const txt = (b.innerText || "").toLowerCase();
+    return txt.includes("arrow_upward");
+  });
+  if (runArrowSend) {
+    runArrowSend.click();
+    return { ok: true, clicked: true, via: "arrow_send" };
+  }
+
+  if (exactSend && !isEnabled(exactSend)) {
+    return { ok: false, waiting: true, reason: "send_disabled" };
+  }
+
+  const localBtns = Array.from(composerRoot.querySelectorAll(".buttons-row button, ms-run-button button, button"));
+  const candidates = localBtns.filter((b) => {
+    if (b.closest("ms-add-media-menu, ms-mode-selector, ms-stt-button, [class*='bug'], [class*='feedback']")) return false;
+    if (!isEnabled(b)) return false;
+    const r = b.getBoundingClientRect();
+    if (r.width < 16 || r.height < 16) return false;
+    const meta = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("mattooltip") || "") + " " + (b.getAttribute("title") || "") + " " + (b.innerText || "")).trim();
+    if (badRe.test(meta)) return false;
+    return true;
+  });
+  const btn =
+    candidates.find((b) => {
+      const meta = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("mattooltip") || "") + " " + (b.getAttribute("title") || "") + " " + (b.innerText || "")).toLowerCase();
+      return meta.includes("arrow_upward") || meta.includes("send") || meta.includes("שלח") || meta.includes("submit") || meta.includes("run") || b.getAttribute("type") === "submit";
+    }) ||
+    candidates.find((b) => {
       const r = b.getBoundingClientRect();
-      if (r.width < 16 || r.height < 16) return false;
-      const meta = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("mattooltip") || "") + " " + (b.getAttribute("title") || "") + " " + (b.innerText || "")).trim();
-      if (badRe.test(meta)) return false;
-      return true;
-    }});
-    return (
-      candidates.find((b) => {{
-        const meta = ((b.getAttribute("aria-label") || "") + " " + (b.getAttribute("mattooltip") || "") + " " + (b.getAttribute("title") || "") + " " + (b.innerText || "")).toLowerCase();
-        return meta.includes("arrow_upward") || meta.includes("send") || meta.includes("שלח") || meta.includes("submit") || meta.includes("run") || b.getAttribute("type") === "submit";
-      }}) ||
-      candidates.find((b) => {{
-        const r = b.getBoundingClientRect();
-        return Math.abs(r.top - er.top) < 160 && Boolean(b.querySelector("svg, mat-icon"));
-      }})
-    );
-  }};
+      return Math.abs(r.top - er.top) < 160 && Boolean(b.querySelector("svg, mat-icon"));
+    });
 
-  let attempts = 0;
-  const trySend = () => {{
-    attempts += 1;
-    const btn = findSendBtn();
-    if (btn) {{
-      btn.click();
-      return;
-    }}
-    if (attempts < 7) {{
-      setTimeout(trySend, 45);
-    }} else {{
-      el.dispatchEvent(new KeyboardEvent("keydown", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }}));
-      el.dispatchEvent(new KeyboardEvent("keypress", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }}));
-      el.dispatchEvent(new KeyboardEvent("keyup", {{ key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }}));
-    }}
-  }};
-  setTimeout(trySend, 70);
+  if (btn) {
+    btn.click();
+    return { ok: true, clicked: true, via: "candidate" };
+  }
+  return { ok: false, waiting: true, reason: "send_not_ready" };
+})()
+""".replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
 
-  return {{ ok: true }};
-}})()
-"""
+
+_JS_PRESS_ENTER_PROMPT = r"""
+(() => {
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
+  if (!el) return { ok: false };
+  el.focus();
+  el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  el.dispatchEvent(new KeyboardEvent("keypress", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+  el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+  return { ok: true };
+})()
+""".replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
+
+
+_JS_CHECK_SEND_STATUS = r"""
+(() => {
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
+  if (!el) return { ok: false, draftLen: -1, running: false };
+  const isTextarea = el.tagName === "TEXTAREA" || el.tagName === "INPUT";
+  const draftLen = String((isTextarea ? el.value : (el.innerText || el.textContent)) || "").trim().length;
+  const composerRoot = el.closest(".input-container, .prompt-box-v2, .bottom-container") || document;
+  const running = Boolean(composerRoot.querySelector("button.send-button.running, ms-run-button button.running"));
+  const sendBtn = composerRoot.querySelector("button.send-button:not(.running), ms-run-button button:not(.running)");
+  const sendAriaDisabled = sendBtn ? (sendBtn.getAttribute("aria-disabled") || "") : "";
+  return { ok: true, draftLen, running, sendAriaDisabled };
+})()
+""".replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
+
+
+def _js_send_prompt(text: str) -> str:
+    return _js_fill_prompt(text)
 
 
 _JS_STOP_RUNNING = r"""
@@ -1458,9 +1629,8 @@ def _js_expand_thoughts(turn_index: int | None = None, expand_details: bool = Tr
 
 _JS_TOGGLE_MIC = r"""
 (() => {
-  const ta = document.querySelector('textarea[aria-label*="Type" i], textarea[aria-label*="Ask" i], textarea[placeholder], textarea');
-  const ce = !ta ? document.querySelector('[contenteditable="true"][role="textbox"]') : null;
-  const el = ta || ce;
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
   if (!el) return { ok: false, error: "תיבת הכתיבה בדף לא נמצאה" };
 
   let composerRoot = el.closest(".input-container, .bottom-container") || el.parentElement || document.body;
@@ -1484,14 +1654,13 @@ _JS_TOGGLE_MIC = r"""
   micBtn.click();
   return { ok: true };
 })()
-"""
+""".replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
 
 
 _JS_OPEN_MODE_MENU = r"""
 (() => {
-  const ta = document.querySelector('textarea[aria-label*="Type" i], textarea[aria-label*="Ask" i], textarea[placeholder], textarea');
-  const ce = !ta ? document.querySelector('[contenteditable="true"][role="textbox"]') : null;
-  const el = ta || ce;
+  __FIND_PROMPT_HELPER__
+  const el = _GC_FIND_PROMPT_EL();
   if (!el) return { ok: false, error: "תיבת הכתיבה בדף לא נמצאה" };
 
   let composerRoot = el.closest(".input-container, .bottom-container") || el.parentElement || document.body;
@@ -1521,7 +1690,7 @@ _JS_OPEN_MODE_MENU = r"""
   modeBtn.click();
   return { ok: true, expanded: modeBtn.getAttribute("aria-expanded") };
 })()
-"""
+""".replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
 
 
 def _js_answer_question(option_indices: list[int], other_text: str, submit: bool, skip: bool) -> str:
@@ -2314,9 +2483,46 @@ class StudioChatBridge:
                 if self._window is None:
                     return {"success": False, "error": "דפדפן הרקע עדיין נטען"}
 
-            sent = self._eval(_js_send_prompt(full_prompt))
-        if not isinstance(sent, dict) or not sent.get("ok"):
-            return {"success": False, "error": (sent or {}).get("error", "שליחת ההודעה לדף נכשלה")}
+            filled = self._eval(_js_fill_prompt(full_prompt))
+            if not isinstance(filled, dict) or not filled.get("ok"):
+                return {"success": False, "error": (filled or {}).get("error", "הזנת ההודעה לתיבת הצ׳אט נכשלה")}
+
+            clicked_info: dict[str, Any] | None = None
+            for _ in range(14):
+                time.sleep(0.08)
+                res = self._eval(_JS_CLICK_SEND_BUTTON)
+                if isinstance(res, dict) and res.get("ok") and res.get("clicked"):
+                    clicked_info = res
+                    break
+                if isinstance(res, dict) and not res.get("waiting"):
+                    return {"success": False, "error": res.get("error", "כפתור השליחה בדף לא אותר")}
+
+            if clicked_info is None:
+                self._eval(_JS_PRESS_ENTER_PROMPT)
+
+            verified = False
+            last_status: dict[str, Any] | None = None
+            for _ in range(6):
+                time.sleep(0.12)
+                st_chk = self._eval(_JS_CHECK_SEND_STATUS)
+                if isinstance(st_chk, dict):
+                    last_status = st_chk
+                    if st_chk.get("running") or st_chk.get("draftLen") == 0:
+                        verified = True
+                        break
+
+        if not verified:
+            if clicked_info is None:
+                return {
+                    "success": False,
+                    "error": "ההודעה הוקלדה בתיבה אך כפתור השליחה נשאר לא פעיל",
+                    "detail": last_status,
+                }
+            return {
+                "success": False,
+                "error": "נלחץ כפתור השליחה אך ההודעה נותרה בתיבת הטקסט ולא נשלחה",
+                "detail": last_status,
+            }
 
         opt_atts = []
         for p in file_list:
@@ -2561,7 +2767,8 @@ class StudioChatBridge:
 
     def inspect_dom(self) -> dict[str, Any]:
         js = r'''(() => {
-          const promptEl = document.querySelector('textarea, [contenteditable="true"][role="textbox"]');
+          __FIND_PROMPT_HELPER__
+          const promptEl = _GC_FIND_PROMPT_EL();
           if (!promptEl) return { ok: false, error: 'no prompt' };
           let panel = promptEl.closest('aside, section, main') || document.body;
           let cur = promptEl.parentElement;
@@ -2617,6 +2824,6 @@ class StudioChatBridge:
           const firstTurn = document.querySelector(".turn-container .turn, ms-chat-turn");
           const turn0Html = firstTurn ? firstTurn.innerHTML.slice(0, 1400) : "";
           return { ok: true, panelTag: panel.tagName, nodes, expandable, modeSel, overlays, turn0Html };
-        })()'''
+        })()'''.replace("__FIND_PROMPT_HELPER__", _JS_FIND_PROMPT_HELPER)
         res = self._eval(js)
         return {"success": bool(isinstance(res, dict) and res.get("ok")), "dom": res}

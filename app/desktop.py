@@ -22,7 +22,9 @@ from typing import Any
 import requests
 
 from .cloud_relay import extract_cookie_header_from_webview, normalize_server_url, probe_server_health, watch_account_switch, watch_webview_auth
-from .config import get_app_base_dir, load_config, resolve_app_asset, save_config
+from .config import configure_system_ssl, get_app_base_dir, load_config, resolve_app_asset, save_config
+
+configure_system_ssl()
 from .server import start_embedded_server
 
 DEFAULT_TEMPLATE_STUDIO_URL = "https://ai.studio/apps/5d297ebc-b5e7-42b2-9e1c-bf01c7977983"
@@ -442,6 +444,9 @@ class WindowApi:
         self._allow_bg_destroy: bool = False
         self._split_lock = threading.RLock()
         self._split_views: dict[str, dict[str, Any]] = {}
+        self._split_tabs: dict[str, list[dict[str, Any]]] = {}
+        self._split_active_tab: dict[str, str] = {}
+        self._split_tab_seq: int = 0
         self._split_active_account_id: str = ""
         self._split_docked: bool = False
         self._split_rect: tuple[float, float, float, float, float, float] | None = None
@@ -460,10 +465,48 @@ class WindowApi:
         self._chat_pending_nav_url: str = ""
         self._chat_hooked: bool = False
         self._translate_thoughts_enabled: bool = True
+        self._voice_hotkey_enabled: bool = True
+        self._voice_hotkey_key: str = "ctrl_double"
+        self._voice_send_delay_ms: int = 1500
+        self._voice_hotkey_global: bool = True
+        self._voice_trigger_lock = threading.Lock()
+        self._voice_hook_lock = threading.Lock()
+        self._voice_last_trigger_ts: float = 0.0
+        self._voice_hook_stop = threading.Event()
+        self._voice_hook_thread: threading.Thread | None = None
+        self._voice_pill_form: Any = None
+        self._voice_pill_label: Any = None
+        self._voice_pill_timer: Any = None
+        self._voice_pill_meta: dict[str, Any] = {
+            "phase": "hidden",
+            "text": "",
+            "state": "",
+            "target_y": 0,
+            "hide_y": -40,
+            "cur_y": -40.0,
+            "hold_until": 0.0,
+            "anim_start": 0.0,
+            "w": 132,
+            "h": 32,
+            "x": 0,
+            "scale": 1.0,
+            "btn_rect": None,
+            "btn_hover": False,
+            "last_click": 0.0,
+            "dot_tick": 0,
+            "txt_rect": None,
+            "dots_right": 0,
+        }
         self._tr_lock = threading.Lock()
         self._tr_cache: dict[str, str] = {}
         self._notify_lock = threading.Lock()
         self._notified_conf_ids: set[str] = set()
+        self._focus_prompt_lock = threading.Lock()
+        self._toast_reg_lock = threading.Lock()
+        self._toast_reg_done: bool = False
+        self._task_notify_lock = threading.Lock()
+        self._last_task_notify_ts: float = 0.0
+        self._last_task_notify_sig: str = ""
         self._tray_icon: Any = None
         self._tray_menu: Any = None
         self._tray_hooks_attached: bool = False
@@ -489,6 +532,39 @@ class WindowApi:
         self._resize_lock = threading.Lock()
         self._resize_active: bool = False
         self._saved_normal_bounds: Any = None
+        self._resize_wndproc_ref: Any = None
+        self._resize_wndproc_orig: Any = None
+        self._resize_hook_hwnd: int = 0
+        self._agent_guard_lock = threading.RLock()
+        self._agent_tracked_pids: set[int] = set()
+        self._agent_tracked_hwnds: set[int] = set()
+        self._agent_before_hwnds: set[int] = set()
+        self._agent_before_pids: set[int] = set()
+        self._agent_guard_prev_fg: int = 0
+        self._agent_guard_discover_until: float = 0.0
+        self._agent_guard_active_until: float = 0.0
+        self._agent_guard_inflight: int = 0
+        self._agent_guard_last_input_tick: int = 0
+        self._agent_guard_yielded_hwnds: set[int] = set()
+        self._agent_user_claimed_hwnds: set[int] = set()
+        self._agent_claimed_focus_watch_hwnds: set[int] = set()
+        self._agent_launched_pids: set[int] = set()
+        self._agent_launched_hwnds: set[int] = set()
+        self._agent_last_disarm_ts: float = 0.0
+        self._agent_guard_is_launch: bool = False
+        self._agent_guard_last_restore_ts: float = 0.0
+        self._agent_guard_restore_count: int = 0
+        self._agent_guard_last_push_ts: dict[int, float] = {}
+        self._agent_guard_user_switch_until: float = 0.0
+        self._agent_guard_thread: threading.Thread | None = None
+
+    def _guard_log(self, msg: str) -> None:
+        try:
+            rt = getattr(self, "_runtime", None)
+            if rt is not None and hasattr(rt, "log"):
+                rt.log(f"[BG-GUARD] {msg}")
+        except Exception:
+            pass
 
     def attach(self, window: Any) -> None:
         self._window = window
@@ -517,6 +593,15 @@ class WindowApi:
         except Exception:
             pass
         try:
+            self.set_voice_hotkey_config(
+                enabled=bool(getattr(runtime.cfg, "voice_hotkey_enabled", True)),
+                key=str(getattr(runtime.cfg, "voice_hotkey_key", "ctrl_double") or "ctrl_double"),
+                delay_ms=int(getattr(runtime.cfg, "voice_send_delay_ms", 1500) or 1500),
+                global_mode=bool(getattr(runtime.cfg, "voice_hotkey_global", False)),
+            )
+        except Exception:
+            pass
+        try:
             setattr(runtime, "desktop_api", self)
         except Exception:
             pass
@@ -526,6 +611,11 @@ class WindowApi:
             pass
         try:
             runtime.register_confirmation_callback(self.notify_confirmation_required)
+        except Exception:
+            pass
+        try:
+            if hasattr(runtime, "register_confirmation_resolved_callback"):
+                runtime.register_confirmation_resolved_callback(self.dismiss_confirmation_notification)
         except Exception:
             pass
 
@@ -577,19 +667,17 @@ class WindowApi:
     def setup_window_tray_hooks(self) -> None:
         if sys.platform != "win32" or self._window is None:
             return
-        _apply_win32_window_icon(self._window, self._get_base_dir())
         if self._tray_hooks_attached:
             return
-        self._tray_hooks_attached = True
 
-        def _attach_ui() -> None:
+        def _try_attach_native() -> bool:
             try:
                 from System import Action  # type: ignore
-                from System.Windows.Forms import FormWindowState  # type: ignore
+                from System.Windows.Forms import Cursors, FormWindowState, MouseButtons  # type: ignore
 
                 native = getattr(self._window, "native", None)
                 if native is None or getattr(native, "IsDisposed", False):
-                    return
+                    return False
 
                 def _sync_max_bounds() -> None:
                     try:
@@ -607,18 +695,107 @@ class WindowApi:
                         )
                         if native.MaximizedBounds != target_rect:
                             native.MaximizedBounds = target_rect
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log_ui(f"window _sync_max_bounds error: {exc}")
+
+                def _sync_resize_padding() -> None:
+                    try:
+                        from System.Drawing import ColorTranslator  # type: ignore
+                        from System.Windows.Forms import Padding  # type: ignore
+                        if getattr(native, "IsDisposed", False):
+                            return
+                        want_pad = 0 if (self._is_onboarding_mode or native.WindowState == FormWindowState.Maximized) else 5
+                        if getattr(native.Padding, "Left", -1) != want_pad:
+                            native.Padding = Padding(want_pad)
+                        rim_hex = "#18181B" if getattr(self, "_dark_theme", False) else "#F4F4F5"
+                        native.BackColor = ColorTranslator.FromHtml(rim_hex)
+                    except Exception as exc:
+                        self._log_ui(f"window _sync_resize_padding error: {exc}")
+
+                def _edge_at_client(mx: int, my: int) -> str:
+                    if self._is_onboarding_mode or native.WindowState == FormWindowState.Maximized:
+                        return ""
+                    cw = int(native.ClientSize.Width)
+                    ch = int(native.ClientSize.Height)
+                    b = 8
+                    c = 14
+                    left = mx < b
+                    right = mx >= (cw - b)
+                    top = my < b
+                    bottom = my >= (ch - b)
+                    c_left = mx < c
+                    c_right = mx >= (cw - c)
+                    c_top = my < c
+                    c_bottom = my >= (ch - c)
+                    if c_top and c_left and (top or left):
+                        return "top-left"
+                    if c_top and c_right and (top or right):
+                        return "top-right"
+                    if c_bottom and c_left and (bottom or left):
+                        return "bottom-left"
+                    if c_bottom and c_right and (bottom or right):
+                        return "bottom-right"
+                    if left:
+                        return "left"
+                    if right:
+                        return "right"
+                    if top:
+                        return "top"
+                    if bottom:
+                        return "bottom"
+                    return ""
+
+                def _cursor_for_edge(edge_name: str) -> Any:
+                    if edge_name in ("left", "right"):
+                        return Cursors.SizeWE
+                    if edge_name in ("top", "bottom"):
+                        return Cursors.SizeNS
+                    if edge_name in ("top-left", "bottom-right"):
+                        return Cursors.SizeNWSE
+                    if edge_name in ("top-right", "bottom-left"):
+                        return Cursors.SizeNESW
+                    return Cursors.Default
 
                 def _do_hook() -> None:
+                    _apply_win32_window_icon(self._window, self._get_base_dir())
                     _sync_max_bounds()
+                    _sync_resize_padding()
                     try:
                         self._ensure_tray_icon_ui()
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log_ui(f"window tray init error: {exc}")
+                    try:
+                        def _on_rim_move(_s: Any = None, e: Any = None) -> None:
+                            try:
+                                if e is None or getattr(native, "IsDisposed", False):
+                                    return
+                                ed = _edge_at_client(int(e.X), int(e.Y))
+                                cur = _cursor_for_edge(ed)
+                                if native.Cursor != cur:
+                                    native.Cursor = cur
+                            except Exception:
+                                pass
+
+                        def _on_rim_down(_s: Any = None, e: Any = None) -> None:
+                            try:
+                                if e is None or getattr(native, "IsDisposed", False):
+                                    return
+                                if e.Button != MouseButtons.Left:
+                                    return
+                                ed = _edge_at_client(int(e.X), int(e.Y))
+                                if ed:
+                                    self.start_window_resize(ed)
+                            except Exception as exc:
+                                self._log_ui(f"window rim resize start error: {exc}")
+
+                        native.MouseMove += _on_rim_move
+                        native.MouseDown += _on_rim_down
+                    except Exception as exc:
+                        self._log_ui(f"window rim hook error: {exc}")
                     try:
                         def _on_resize(_s: Any = None, _e: Any = None) -> None:
                             _sync_max_bounds()
+                            _sync_resize_padding()
                             try:
                                 if (
                                     self._minimize_to_tray
@@ -633,15 +810,18 @@ class WindowApi:
                                 pass
 
                         native.Resize += _on_resize
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        self._log_ui(f"window resize hook error: {exc}")
 
                 if getattr(native, "InvokeRequired", False):
                     native.BeginInvoke(Action(_do_hook))
                 else:
                     _do_hook()
-            except Exception:
-                pass
+                self._tray_hooks_attached = True
+                return True
+            except Exception as exc:
+                self._log_ui(f"setup_window_tray_hooks error: {exc}")
+                return False
 
         def _on_main_closing() -> bool:
             if self._minimize_to_tray and not self._force_exit:
@@ -655,7 +835,23 @@ class WindowApi:
             self._window.events.closing += _on_main_closing
         except Exception:
             pass
-        _attach_ui()
+        try:
+            self._window.events.shown += lambda *_: _try_attach_native()
+        except Exception:
+            pass
+
+        if _try_attach_native():
+            return
+
+        def _wait_and_attach() -> None:
+            for _ in range(80):
+                if self._tray_hooks_attached or self._force_exit or self._window is None:
+                    return
+                if _try_attach_native():
+                    return
+                time.sleep(0.1)
+
+        threading.Thread(target=_wait_and_attach, daemon=True, name="tray-hooks-wait").start()
 
     def hide_to_tray(self) -> dict[str, Any]:
         if sys.platform != "win32" or self._window is None:
@@ -755,6 +951,181 @@ class WindowApi:
         except Exception as exc:
             return {"success": False, "error": str(exc)}
 
+    _TOAST_AUMID = "GeminiControl.Desktop"
+    _TOAST_GROUP = "gc-confirm"
+
+    def _ensure_toast_shell_registration(self) -> str:
+        if sys.platform != "win32":
+            return self._TOAST_AUMID
+        with self._toast_reg_lock:
+            if self._toast_reg_done:
+                return self._TOAST_AUMID
+            app_dir = get_app_base_dir()
+            try:
+                import winreg
+
+                if getattr(sys, "frozen", False):
+                    cmd_str = f'"{sys.executable}" --toast-uri "%1"'
+                else:
+                    exe_path = Path(sys.executable)
+                    pyw = exe_path.with_name("pythonw.exe")
+                    runner = str(pyw if pyw.exists() else exe_path)
+                    launcher = Path(app_dir) / "launcher.py"
+                    if not launcher.exists():
+                        launcher = Path(__file__).resolve().parent.parent / "launcher.py"
+                    if launcher.exists():
+                        cmd_str = f'"{runner}" "{launcher}" --toast-uri "%1"'
+                    else:
+                        desktop_py = Path(__file__).resolve()
+                        cmd_str = f'"{runner}" -c "import sys; sys.path.insert(0, r\'{app_dir}\'); from app.desktop import main; sys.exit(main())" --toast-uri "%1"'
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\gcontrol-toast") as k_root:
+                    winreg.SetValueEx(k_root, "", 0, winreg.REG_SZ, "URL:Gemini Control Notification")
+                    winreg.SetValueEx(k_root, "URL Protocol", 0, winreg.REG_SZ, "")
+                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\gcontrol-toast\shell\open\command") as k_cmd:
+                    winreg.SetValueEx(k_cmd, "", 0, winreg.REG_SZ, cmd_str)
+            except Exception:
+                pass
+
+            try:
+                import pythoncom
+                import win32com.client  # type: ignore
+                from win32com.propsys import propsys, pscon  # type: ignore
+
+                pythoncom.CoInitialize()
+                lnk_path = os.path.join(
+                    os.environ.get("APPDATA", ""),
+                    r"Microsoft\Windows\Start Menu\Programs\Gemini Control.lnk",
+                )
+                if lnk_path:
+                    os.makedirs(os.path.dirname(lnk_path), exist_ok=True)
+                    if not os.path.exists(lnk_path):
+                        shell_obj = win32com.client.Dispatch("WScript.Shell")
+                        sc = shell_obj.CreateShortCut(lnk_path)
+                        if getattr(sys, "frozen", False):
+                            sc.TargetPath = sys.executable
+                            sc.Arguments = f"--port {self._port}"
+                        else:
+                            exe_path = Path(sys.executable)
+                            pyw = exe_path.with_name("pythonw.exe")
+                            sc.TargetPath = str(pyw if pyw.exists() else exe_path)
+                            launcher = Path(app_dir) / "launcher.py"
+                            sc.Arguments = f'"{launcher}" --port {self._port}' if launcher.exists() else f"-m app.desktop --port {self._port}"
+                        sc.WorkingDirectory = str(app_dir)
+                        ico = resolve_app_asset("robot_icon.ico", app_dir)
+                        if ico is not None and ico.exists():
+                            sc.IconLocation = f"{ico},0"
+                        sc.Save()
+                    store = propsys.SHGetPropertyStoreFromParsingName(lnk_path, None, 2, propsys.IID_IPropertyStore)
+                    store.SetValue(pscon.PKEY_AppUserModel_ID, propsys.PROPVARIANTType(self._TOAST_AUMID, pythoncom.VT_LPWSTR))
+                    store.Commit()
+            except Exception:
+                pass
+
+            self._toast_reg_done = True
+            return self._TOAST_AUMID
+
+    @staticmethod
+    def _escape_xml_text(txt: str) -> str:
+        return (
+            str(txt or "")
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+            .replace("'", "&apos;")
+        )
+
+    def dismiss_confirmation_notification(self, confirmation_id: str, _confirmed: bool = False) -> None:
+        if sys.platform != "win32":
+            return
+        cid = str(confirmation_id or "").strip()
+        if not cid:
+            return
+        tag = cid[:16]
+        aumid = self._TOAST_AUMID
+
+        def _remove() -> None:
+            try:
+                import base64
+
+                ps = "\n".join([
+                    "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+                    f"try {{ [Windows.UI.Notifications.ToastNotificationManager]::History.Remove('{tag}', '{self._TOAST_GROUP}', '{aumid}') }} catch {{}}",
+                ])
+                enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=8,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:
+                pass
+
+        threading.Thread(target=_remove, daemon=True, name="win-toast-rm").start()
+
+    def _show_actionable_windows_toast(self, *, cid: str, title: str, body: str) -> bool:
+        if sys.platform != "win32" or not cid:
+            return False
+        try:
+            import base64
+
+            aumid = self._ensure_toast_shell_registration()
+            tag = cid[:16]
+            approve_uri = f"gcontrol-toast://confirm?id={urllib.parse.quote(cid)}&confirmed=1&port={int(self._port)}"
+            deny_uri = f"gcontrol-toast://confirm?id={urllib.parse.quote(cid)}&confirmed=0&port={int(self._port)}"
+            open_uri = f"gcontrol-toast://open?port={int(self._port)}"
+            base_dir = self._get_base_dir() or get_app_base_dir()
+            logo_tag = ""
+            try:
+                logo_path = resolve_app_asset("gemini_robot.png", base_dir)
+                if logo_path is not None and logo_path.exists():
+                    logo_uri = logo_path.resolve().as_uri()
+                    logo_tag = f'<image placement="appLogoOverride" hint-crop="circle" src="{self._escape_xml_text(logo_uri)}"/>'
+            except Exception:
+                logo_tag = ""
+
+            toast_xml = (
+                f'<toast launch="{self._escape_xml_text(open_uri)}" activationType="protocol" scenario="reminder">'
+                f'<visual><binding template="ToastGeneric">'
+                f"<text>{self._escape_xml_text(title)}</text>"
+                f"<text>{self._escape_xml_text(body)}</text>"
+                f"{logo_tag}"
+                f"</binding></visual>"
+                f"<actions>"
+                f'<action content="אשר" arguments="{self._escape_xml_text(approve_uri)}" activationType="protocol"/>'
+                f'<action content="דחה" arguments="{self._escape_xml_text(deny_uri)}" activationType="protocol"/>'
+                f"</actions>"
+                f"</toast>"
+            )
+            xml_b64 = base64.b64encode(toast_xml.encode("utf-8")).decode("ascii")
+            ps = "\n".join([
+                "$ErrorActionPreference = 'Stop'",
+                "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null",
+                "[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null",
+                f"$xmlStr = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('{xml_b64}'))",
+                "$xml = [Windows.Data.Xml.Dom.XmlDocument]::new()",
+                "$xml.LoadXml($xmlStr)",
+                "$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)",
+                f"$toast.Tag = '{tag}'",
+                f"$toast.Group = '{self._TOAST_GROUP}'",
+                f"$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('{aumid}')",
+                "if ($null -eq $notifier) { exit 2 }",
+                "$notifier.Show($toast)",
+            ])
+            enc = base64.b64encode(ps.encode("utf-16-le")).decode("ascii")
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=12,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return res.returncode == 0
+        except Exception:
+            return False
+
     def notify_confirmation_required(self, conf: dict[str, Any]) -> None:
         if sys.platform != "win32" or not isinstance(conf, dict):
             return
@@ -767,17 +1138,27 @@ class WindowApi:
                 if len(self._notified_conf_ids) > 200:
                     self._notified_conf_ids.clear()
                     self._notified_conf_ids.add(cid)
+        kind = str(conf.get("kind") or "safe_mode").strip().lower()
         tool_name = str(conf.get("tool_name") or "פעולה").strip()
         hint = str(conf.get("hint") or "").strip()
-        title = "Gemini Control - נדרש אישור פעולה"
-        body = f"כלי: {tool_name}" + (f"\n{hint[:160]}" if hint else "\nפתח את החלון כדי לאשר או לדחות.")
+        title = (
+            "Gemini Control - אישור מעבר לחזית (פוקוס)"
+            if kind == "focus_steal"
+            else "Gemini Control - נדרש אישור במצב בטוח"
+        )
+        body = f"כלי: {tool_name}" + (f"\n{hint[:200]}" if hint else "\nלחץ אשר או דחה.")
 
         def _show_on_ui() -> None:
+            shown_toast = False
             try:
-                import ctypes
+                shown_toast = self._show_actionable_windows_toast(cid=cid, title=title, body=body)
+            except Exception:
+                shown_toast = False
+            if shown_toast:
+                return
+            try:
                 from System import Action  # type: ignore
-                from System.Drawing import Bitmap, Icon, SystemIcons  # type: ignore
-                from System.Windows.Forms import NotifyIcon, ToolTipIcon  # type: ignore
+                from System.Windows.Forms import Application, ToolTipIcon  # type: ignore
 
                 native = getattr(self._window, "native", None) if self._window is not None else None
 
@@ -785,22 +1166,9 @@ class WindowApi:
                     try:
                         ni = self._ensure_tray_icon_ui()
                         if ni is not None:
-                            ni.ShowBalloonTip(7000, title, body, ToolTipIcon.Warning)
-                    except Exception:
-                        pass
-                    try:
-                        if native is not None and not getattr(native, "IsDisposed", False):
-                            class FLASHWINFO(ctypes.Structure):
-                                _fields_ = [
-                                    ("cbSize", ctypes.c_uint),
-                                    ("hwnd", ctypes.c_void_p),
-                                    ("dwFlags", ctypes.c_uint),
-                                    ("uCount", ctypes.c_uint),
-                                    ("dwTimeout", ctypes.c_uint),
-                                ]
-                            hwnd = int(native.Handle.ToInt64())
-                            fi = FLASHWINFO(ctypes.sizeof(FLASHWINFO), hwnd, 0x00000003 | 0x0000000C, 5, 0)
-                            ctypes.windll.user32.FlashWindowEx(ctypes.byref(fi))
+                            ni.Visible = True
+                            Application.DoEvents()
+                            ni.ShowBalloonTip(8000, title, body[:240], ToolTipIcon.Warning)
                     except Exception:
                         pass
 
@@ -812,6 +1180,1397 @@ class WindowApi:
                 pass
 
         threading.Thread(target=_show_on_ui, daemon=True, name="win-toast").start()
+
+    @staticmethod
+    def _win32_messagebox(title: str, body: str, *, yes_no: bool = False, icon: str = "info", default_no: bool = False, timeout_ms: int = 45000) -> int:
+        if sys.platform != "win32":
+            return 6 if not yes_no else 7
+        import ctypes
+        user32 = ctypes.windll.user32
+        flags = 0x00000004 if yes_no else 0x00000000  # MB_YESNO : MB_OK
+        if icon == "warning":
+            flags |= 0x00000030
+        elif icon == "error":
+            flags |= 0x00000010
+        elif icon == "question":
+            flags |= 0x00000020
+        else:
+            flags |= 0x00000040
+        if yes_no and default_no:
+            flags |= 0x00000100  # MB_DEFBUTTON2 (safe default: No)
+        flags |= 0x00040000 | 0x00010000 | 0x00080000 | 0x00100000  # TOPMOST | SETFOREGROUND | RIGHT | RTLREADING
+        fn_timeout = getattr(user32, "MessageBoxTimeoutW", None)
+        if fn_timeout is not None and int(timeout_ms) > 0:
+            try:
+                fn_timeout.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint, ctypes.c_ushort, ctypes.c_uint]
+                fn_timeout.restype = ctypes.c_int
+                return int(fn_timeout(None, str(body), str(title), flags, 0, int(timeout_ms)))
+            except Exception:
+                pass
+        fn_box = user32.MessageBoxW
+        fn_box.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint]
+        fn_box.restype = ctypes.c_int
+        return int(fn_box(None, str(body), str(title), flags))
+
+    def prompt_focus_steal(self, _info: dict[str, Any]) -> bool:
+        # Legacy entrypoint retained for backwards safety; focus-steal approvals run via unified PolicyEngine card + Windows Toast.
+        return False
+
+    def notify_task_completed(self, info: dict[str, Any]) -> None:
+        if sys.platform != "win32" or not isinstance(info, dict):
+            return
+        summary_txt = str(info.get("summary") or "המשימה הסתיימה בהצלחה.").strip()
+        details = str(info.get("details") or "").strip()
+        status = str(info.get("status") or "success").strip().lower()
+        source = str(info.get("source") or "task").strip()
+        sig = f"{status}:{summary_txt[:80]}"
+        now = time.time()
+        with self._task_notify_lock:
+            if (now - self._last_task_notify_ts) < 4.0 and self._last_task_notify_sig == sig:
+                return
+            self._last_task_notify_ts = now
+            self._last_task_notify_sig = sig
+
+        title = "Gemini Control - שגיאה בסיום משימה" if status == "error" else "Gemini Control - המשימה הושלמה"
+        body = summary_txt[:350]
+        if details:
+            body += "\n\n" + details[:250]
+
+        def _show_done() -> None:
+            try:
+                from System import Action  # type: ignore
+                from System.Windows.Forms import Application, ToolTipIcon  # type: ignore
+                native = getattr(self._window, "native", None) if self._window is not None else None
+                def _tray_tip() -> None:
+                    try:
+                        ni = self._ensure_tray_icon_ui()
+                        if ni is not None:
+                            ni.Visible = True
+                            Application.DoEvents()
+                            ni.ShowBalloonTip(8000, title, body[:240], ToolTipIcon.Warning if status == "error" else ToolTipIcon.Info)
+                    except Exception:
+                        pass
+                if native is not None and getattr(native, "InvokeRequired", False):
+                    native.BeginInvoke(Action(_tray_tip))
+                else:
+                    _tray_tip()
+            except Exception:
+                pass
+
+        threading.Thread(target=_show_done, daemon=True, name=f"win-done-{source}").start()
+
+    # ------------------------------------------------------------------
+    # Documented Win32 Agent Background Window Guard (agent windows only)
+    # ------------------------------------------------------------------
+    _IGNORED_BG_CLASSES = {
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Progman",
+        "WorkerW",
+        "NotifyIconOverflowWindow",
+        "tooltips_class32",
+        "ForegroundStaging",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "TaskListThumbnailWnd",
+        "TopLevelWindowForOverflowXamlIsland",
+        "Windows.UI.Core.CoreWindow",
+        "Shell_InputSwitchTopLevelWindow",
+        "#32768",
+        "SysShadow",
+    }
+
+    _SWITCH_UI_CLASSES = {
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "TaskListThumbnailWnd",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "XamlExplorerHostIslandWindow",
+        "Windows.UI.Core.CoreWindow",
+    }
+
+    @staticmethod
+    def _is_window_cloaked(hwnd: int) -> bool:
+        if sys.platform != "win32" or not hwnd:
+            return False
+        try:
+            import ctypes
+            cloaked = ctypes.c_int(0)
+            dwmapi = getattr(ctypes.windll, "dwmapi", None)
+            if dwmapi is None:
+                return False
+            hr = dwmapi.DwmGetWindowAttribute(ctypes.c_void_p(int(hwnd)), 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+            return hr == 0 and int(cloaked.value or 0) != 0
+        except Exception:
+            return False
+
+    @staticmethod
+    def _is_cua_overlay_window(hwnd: int, cname: str, user32: Any) -> bool:
+        if sys.platform != "win32" or not hwnd:
+            return False
+        try:
+            ex_style = int(user32.GetWindowLongW(hwnd, -20) or 0)  # GWL_EXSTYLE
+            # cua-driver cursor overlay is NOACTIVATE + TRANSPARENT layered full-screen window
+            if (ex_style & 0x08000020) == 0x08000020:
+                import ctypes
+                tbuf = ctypes.create_unicode_buffer(64)
+                user32.GetWindowTextW(hwnd, tbuf, 64)
+                if str(tbuf.value or "").startswith("Cua.AgentCursorOverlay"):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    @classmethod
+    def _is_valid_user_fg_row(cls, hwnd: int, pid: int, cname: str, area: int, user32: Any) -> bool:
+        if not hwnd or not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+            return False
+        if cname in cls._IGNORED_BG_CLASSES or area < 1600:
+            return False
+        try:
+            ex_style = int(user32.GetWindowLongW(hwnd, -20) or 0)  # GWL_EXSTYLE
+            if ex_style & (0x00000080 | 0x08000000 | 0x00000020):  # TOOLWINDOW | NOACTIVATE | TRANSPARENT
+                return False
+        except Exception:
+            pass
+        if cls._is_cua_overlay_window(hwnd, cname, user32):
+            return False
+        if cls._is_window_cloaked(hwnd):
+            return False
+        return True
+
+    @classmethod
+    def _topmost_valid_user_hwnd(
+        cls,
+        rows: list[tuple[int, int, int, str, int]],
+        *,
+        excluded_hwnds: set[int],
+        excluded_pids: set[int],
+        user32: Any,
+    ) -> int:
+        for hwnd, pid, _owner, cname, area in rows:
+            if hwnd in excluded_hwnds or (pid and pid in excluded_pids):
+                continue
+            if cls._is_valid_user_fg_row(hwnd, pid, cname, area, user32):
+                return int(hwnd)
+        return 0
+
+    @staticmethod
+    def _enum_visible_windows_ordered() -> tuple[int, list[tuple[int, int, int, str, int]]]:
+        """Return (fg_hwnd, [(hwnd, pid, owner_hwnd, class_name, area)]) in Win32 Z-order (topmost first)."""
+        if sys.platform != "win32":
+            return 0, []
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        fg_hwnd = int(user32.GetForegroundWindow() or 0)
+        rows: list[tuple[int, int, int, str, int]] = []
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        cls_buf = ctypes.create_unicode_buffer(128)
+        pid_c = ctypes.c_uint(0)
+        rc = _RECT()
+
+        def _cb(hwnd_raw: Any, _lparam: Any) -> bool:
+            try:
+                hwnd = int(hwnd_raw or 0)
+                if not hwnd or not user32.IsWindowVisible(hwnd):
+                    return True
+                pid_c.value = 0
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_c))
+                pid = int(pid_c.value or 0)
+                owner = int(user32.GetWindow(hwnd, 4) or 0)  # GW_OWNER = 4
+                user32.GetClassNameW(hwnd, cls_buf, 128)
+                cname = str(cls_buf.value or "")
+                area = 0
+                if user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    w = max(0, int(rc.right - rc.left))
+                    h = max(0, int(rc.bottom - rc.top))
+                    area = w * h
+                rows.append((hwnd, pid, owner, cname, area))
+            except Exception:
+                pass
+            return True
+
+        cb_fn = WNDENUMPROC(_cb)
+        user32.EnumWindows(cb_fn, 0)
+        return fg_hwnd, rows
+
+    @staticmethod
+    def _restore_foreground_window(prev_fg: int) -> None:
+        if sys.platform != "win32" or not prev_fg:
+            return
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+            if not user32.IsWindow(prev_fg) or not user32.IsWindowVisible(prev_fg):
+                return
+            if user32.IsIconic(prev_fg):
+                return
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            if cur_fg == prev_fg:
+                return
+            if user32.SetForegroundWindow(prev_fg):
+                if int(user32.GetForegroundWindow() or 0) == prev_fg:
+                    return
+            tid_cur = int(user32.GetWindowThreadProcessId(cur_fg, None) or 0) if cur_fg else 0
+            tid_tgt = int(user32.GetWindowThreadProcessId(prev_fg, None) or 0)
+            tid_me = int(kernel32.GetCurrentThreadId() or 0)
+            attached_cur = False
+            attached_tgt = False
+            try:
+                if tid_cur and tid_cur != tid_me:
+                    attached_cur = bool(user32.AttachThreadInput(tid_me, tid_cur, True))
+                if tid_tgt and tid_tgt != tid_me:
+                    attached_tgt = bool(user32.AttachThreadInput(tid_me, tid_tgt, True))
+                user32.BringWindowToTop(prev_fg)
+                user32.SetForegroundWindow(prev_fg)
+            finally:
+                if attached_tgt:
+                    try:
+                        user32.AttachThreadInput(tid_me, tid_tgt, False)
+                    except Exception:
+                        pass
+                if attached_cur:
+                    try:
+                        user32.AttachThreadInput(tid_me, tid_cur, False)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
+    @staticmethod
+    def _push_agent_hwnd_behind(hwnd: int) -> None:
+        if sys.platform != "win32" or not hwnd:
+            return
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            if not user32.IsWindow(hwnd) or not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                return
+            # Clear WS_EX_TOPMOST if set before moving window cleanly to HWND_BOTTOM
+            SWP_FLAGS = 0x0002 | 0x0001 | 0x0010 | 0x4000  # NOMOVE | NOSIZE | NOACTIVATE | ASYNCWINDOWPOS
+            is_real_ctypes = isinstance(getattr(user32, "SetWindowPos", None), ctypes._CFuncPtr)
+            h_arg = ctypes.c_void_p(int(hwnd)) if is_real_ctypes else int(hwnd)
+            h_notopmost = ctypes.c_void_p(-2) if is_real_ctypes else -2
+            h_bottom = ctypes.c_void_p(1) if is_real_ctypes else 1
+            try:
+                ex_style = int(user32.GetWindowLongW(h_arg, -20) or 0)  # GWL_EXSTYLE
+                if ex_style & 0x00000008:  # WS_EX_TOPMOST
+                    user32.SetWindowPos(h_arg, h_notopmost, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010)  # HWND_NOTOPMOST
+            except Exception:
+                pass
+            user32.SetWindowPos(h_arg, h_bottom, 0, 0, 0, 0, SWP_FLAGS)  # HWND_BOTTOM = 1
+        except Exception:
+            pass
+
+    def _main_window_hwnd(self) -> int:
+        try:
+            native = getattr(self._window, "native", None) if self._window is not None else None
+            if native is not None and not getattr(native, "IsDisposed", False):
+                return int(native.Handle.ToInt64())
+        except Exception:
+            pass
+        return 0
+
+    @staticmethod
+    def _get_last_input_tick() -> int:
+        if sys.platform != "win32":
+            return 0
+        try:
+            import ctypes
+
+            class _LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+            lii = _LASTINPUTINFO()
+            lii.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+            if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(lii)):
+                return int(lii.dwTime)
+        except Exception:
+            pass
+        return 0
+
+    @staticmethod
+    def _is_user_clicking_hwnd(hwnd: int) -> bool:
+        """Return True ONLY when the user physically clicks the visible top-most pixel of target hwnd (not a window covering it)."""
+        if sys.platform != "win32" or not hwnd:
+            return False
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            lbtn = (user32.GetAsyncKeyState(0x01) & 0x8001) != 0
+            rbtn = (user32.GetAsyncKeyState(0x02) & 0x8001) != 0
+            if not lbtn and not rbtn:
+                return False
+
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+            pt = _POINT()
+            if not user32.GetCursorPos(ctypes.byref(pt)):
+                return False
+            hit = user32.WindowFromPoint(pt)
+            if not hit:
+                return False
+            # Resolve to top-level root / root-owner window so clicks on Chrome covering Notepad NEVER yield Notepad
+            root = int(user32.GetAncestor(hit, 2) or hit)  # GA_ROOT = 2
+            root_owner = int(user32.GetAncestor(hit, 3) or hit)  # GA_ROOTOWNER = 3
+            return root == int(hwnd) or root_owner == int(hwnd)
+        except Exception:
+            return False
+
+    @classmethod
+    def _is_user_switching_to_hwnd(cls) -> bool:
+        """Return True ONLY on explicit user window-switch gestures (Alt+Tab, Win+Tab/Win+num, or taskbar click), never normal typing."""
+        if sys.platform != "win32":
+            return False
+        try:
+            import ctypes
+
+            user32 = ctypes.windll.user32
+            # Alt+Tab gesture
+            if ((user32.GetAsyncKeyState(0x12) & 0x8001) != 0) and ((user32.GetAsyncKeyState(0x09) & 0x8001) != 0):
+                return True
+            # Win key gesture (Win+Tab, Win+1..9 taskbar switch)
+            if ((user32.GetAsyncKeyState(0x5B) & 0x8001) != 0) or ((user32.GetAsyncKeyState(0x5C) & 0x8001) != 0):
+                return True
+            # Taskbar, thumbnail preview, or Windows 11 switcher click
+            if (user32.GetAsyncKeyState(0x01) & 0x8001) != 0:
+                class _POINT(ctypes.Structure):
+                    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+                pt = _POINT()
+                if user32.GetCursorPos(ctypes.byref(pt)):
+                    hit = user32.WindowFromPoint(pt)
+                    if hit:
+                        root = user32.GetAncestor(hit, 2) or hit
+                        buf = ctypes.create_unicode_buffer(64)
+                        user32.GetClassNameW(root, buf, 64)
+                        if str(buf.value or "") in cls._SWITCH_UI_CLASSES:
+                            return True
+        except Exception:
+            pass
+        return False
+
+    def snapshot_visible_windows(self) -> tuple[int, dict[int, int]]:
+        if sys.platform != "win32":
+            return 0, {}
+        import ctypes
+        user32 = ctypes.windll.user32
+        fg_hwnd, rows = self._enum_visible_windows_ordered()
+        mapping = {hwnd: pid for hwnd, pid, _owner, _cname, _area in rows}
+        rows_by_hwnd = {hwnd: (hwnd, pid, owner, cname, area) for hwnd, pid, owner, cname, area in rows}
+        z_order = {hwnd: idx for idx, (hwnd, _pid, _owner, _cname, _area) in enumerate(rows)}
+        with self._agent_guard_lock:
+            excluded_hwnds = set(self._agent_tracked_hwnds) | {
+                h for h in self._agent_claimed_focus_watch_hwnds if h != int(fg_hwnd or 0)
+            }
+            excluded_pids = set(self._agent_tracked_pids)
+            top_user = self._topmost_valid_user_hwnd(
+                rows,
+                excluded_hwnds=excluded_hwnds,
+                excluded_pids=excluded_pids,
+                user32=user32,
+            )
+            fg_row = rows_by_hwnd.get(int(fg_hwnd or 0))
+            fg_valid = bool(
+                fg_row is not None
+                and fg_hwnd not in excluded_hwnds
+                and fg_row[1] not in excluded_pids
+                and self._is_valid_user_fg_row(fg_row[0], fg_row[1], fg_row[3], fg_row[4], user32)
+            )
+            if not fg_valid:
+                cand = int(self._agent_guard_prev_fg or 0)
+                cand_row = rows_by_hwnd.get(cand)
+                cand_valid = bool(
+                    cand_row is not None
+                    and cand not in excluded_hwnds
+                    and cand_row[1] not in excluded_pids
+                    and self._is_valid_user_fg_row(cand_row[0], cand_row[1], cand_row[3], cand_row[4], user32)
+                    and (not top_user or z_order.get(cand, 999999) <= z_order.get(top_user, 999999))
+                )
+                fg_hwnd = cand if cand_valid else int(top_user or 0)
+        return int(fg_hwnd or 0), mapping
+
+    def begin_agent_launch_capture(
+        self,
+        prev_fg: int,
+        before_map: dict[int, int],
+        *,
+        target_hwnds: set[int] | None = None,
+        is_launch: bool = True,
+        discover_sec: float = 4.0,
+    ) -> None:
+        """Arm the action-scoped Win32 guard ONLY for the active agent call + brief settle window."""
+        if sys.platform != "win32":
+            return
+        import ctypes
+        user32 = ctypes.windll.user32
+        now = time.time()
+        self_pid = os.getpid()
+        input_tick = self._get_last_input_tick()
+        real_fg, live_rows = self._enum_visible_windows_ordered()
+        rows_by_hwnd = {hwnd: (hwnd, pid, owner, cname, area) for hwnd, pid, owner, cname, area in live_rows}
+        z_order = {hwnd: idx for idx, (hwnd, _pid, _owner, _cname, _area) in enumerate(live_rows)}
+        idle_claimed: list[int] = []
+        with self._agent_guard_lock:
+            self._agent_user_claimed_hwnds = {h for h in self._agent_user_claimed_hwnds if user32.IsWindow(h)}
+            self._agent_launched_hwnds = {h for h in self._agent_launched_hwnds if user32.IsWindow(h)}
+            self._agent_tracked_hwnds = {h for h in self._agent_tracked_hwnds if user32.IsWindow(h)}
+            main_hwnd = self._main_window_hwnd()
+
+            # Reset per-action counters cleanly whenever no previous call is inflight
+            if self._agent_guard_inflight <= 0:
+                self._agent_guard_restore_count = 0
+                self._agent_guard_last_restore_ts = 0.0
+                self._agent_guard_user_switch_until = 0.0
+                self._agent_claimed_focus_watch_hwnds.clear()
+                # Drain stale GetAsyncKeyState low-bit latches from prior user clicks
+                try:
+                    for _vk in (0x01, 0x02, 0x09, 0x12, 0x5B, 0x5C):
+                        user32.GetAsyncKeyState(_vk)
+                except Exception:
+                    pass
+                if now >= self._agent_guard_active_until:
+                    self._agent_tracked_pids.clear()
+                    self._agent_tracked_hwnds.clear()
+                    self._agent_guard_yielded_hwnds.clear()
+                    self._agent_guard_last_push_ts.clear()
+                    self._agent_guard_prev_fg = 0
+                    # If user brought a target window to foreground while guard was idle, claim it persistently
+                    if (not is_launch) and target_hwnds and real_fg and real_fg != main_hwnd and (now - self._agent_last_disarm_ts) >= 0.05:
+                        if int(real_fg) in {int(h or 0) for h in target_hwnds}:
+                            self._agent_user_claimed_hwnds.add(int(real_fg))
+                            idle_claimed.append(int(real_fg))
+
+            self._agent_guard_inflight += 1
+            self._agent_guard_is_launch = bool(is_launch) if self._agent_guard_inflight == 1 else bool(self._agent_guard_is_launch or is_launch)
+            self._agent_guard_last_input_tick = input_tick
+
+            # Snapshot baseline windows so pre-existing user windows (e.g. Explorer/Chrome) are never grabbed
+            clean_before = {h for h in before_map.keys() if h not in self._agent_tracked_hwnds}
+            self._agent_before_hwnds = clean_before
+            self._agent_before_pids = {p for p in before_map.values() if p and p != self_pid}
+
+            # For targeted background actions (e.g. click/invoke_menu opening a Save As dialog),
+            # track ONLY non-claimed target HWNDs; claimed HWNDs are NEVER pushed down.
+            if target_hwnds:
+                for h in target_hwnds:
+                    hi = int(h or 0)
+                    if not hi or hi == main_hwnd:
+                        continue
+                    if hi in self._agent_user_claimed_hwnds:
+                        if hi != int(real_fg or 0):
+                            self._agent_claimed_focus_watch_hwnds.add(hi)
+                    else:
+                        self._agent_tracked_hwnds.add(hi)
+
+            # Determine a clean, Z-order-verified foreground window to protect (never target or buried Gemini Control)
+            excluded_hwnds = set(self._agent_tracked_hwnds) | {
+                h for h in self._agent_claimed_focus_watch_hwnds if h != int(real_fg or 0)
+            }
+            excluded_pids = set(self._agent_tracked_pids)
+            top_user = self._topmost_valid_user_hwnd(
+                live_rows,
+                excluded_hwnds=excluded_hwnds,
+                excluded_pids=excluded_pids,
+                user32=user32,
+            )
+
+            def _accept_fg_cand(cand: int) -> bool:
+                if not cand or cand in excluded_hwnds:
+                    return False
+                row = rows_by_hwnd.get(cand)
+                if row is None:
+                    return False
+                if row[1] and row[1] in excluded_pids:
+                    return False
+                if not self._is_valid_user_fg_row(row[0], row[1], row[3], row[4], user32):
+                    return False
+                if top_user and z_order.get(cand, 999999) > z_order.get(top_user, 999999):
+                    return False
+                return True
+
+            if _accept_fg_cand(int(real_fg or 0)):
+                self._agent_guard_prev_fg = int(real_fg)
+            elif _accept_fg_cand(int(prev_fg or 0)):
+                self._agent_guard_prev_fg = int(prev_fg)
+            elif _accept_fg_cand(int(self._agent_guard_prev_fg or 0)):
+                self._agent_guard_prev_fg = int(self._agent_guard_prev_fg)
+            else:
+                self._agent_guard_prev_fg = int(top_user or 0)
+
+            disc = float(discover_sec if is_launch else min(discover_sec, 2.0))
+            self._agent_guard_discover_until = max(self._agent_guard_discover_until, now + disc)
+            # Short upper bound while call is running; finish_agent_launch_capture tightens to exact settle grace
+            self._agent_guard_active_until = max(self._agent_guard_active_until, now + (15.0 if is_launch else 10.0))
+            _arm_msg = (
+                f"arm launch={is_launch} inflight={self._agent_guard_inflight} "
+                f"prev_fg={self._agent_guard_prev_fg} target_hwnds={sorted(target_hwnds or ())} "
+                f"claimed={sorted(self._agent_user_claimed_hwnds)}"
+            )
+        if idle_claimed:
+            self._guard_log(f"user_claim_idle hwnds={idle_claimed}")
+        self._guard_log(_arm_msg)
+        self._ensure_agent_guard_thread()
+
+    def finish_agent_launch_capture(
+        self,
+        *,
+        pids: set[int] | None = None,
+        hwnds: set[int] | None = None,
+        prev_fg: int = 0,
+        settle_sec: float = 2.4,
+        is_launch: bool = False,
+    ) -> None:
+        """Complete an agent call and keep the guard alive ONLY for a brief settle grace, then fully release."""
+        if sys.platform != "win32":
+            return
+        import ctypes
+        user32 = ctypes.windll.user32
+        now = time.time()
+        self_pid = os.getpid()
+        input_tick = self._get_last_input_tick()
+        real_fg, live_rows = self._enum_visible_windows_ordered()
+        rows_by_hwnd = {hwnd: (hwnd, pid, owner, cname, area) for hwnd, pid, owner, cname, area in live_rows}
+        z_order = {hwnd: idx for idx, (hwnd, _pid, _owner, _cname, _area) in enumerate(live_rows)}
+        with self._agent_guard_lock:
+            self._agent_guard_inflight = max(0, self._agent_guard_inflight - 1)
+            self._agent_guard_last_input_tick = input_tick
+            main_hwnd = self._main_window_hwnd()
+            claimed_pids = {
+                rows_by_hwnd[h][1] for h in self._agent_user_claimed_hwnds if h in rows_by_hwnd and rows_by_hwnd[h][1]
+            }
+            if pids:
+                for p in pids:
+                    pi = int(p or 0)
+                    if not pi or pi == self_pid:
+                        continue
+                    if is_launch and pi not in self._agent_before_pids:
+                        self._agent_launched_pids.add(pi)
+                    if pi not in self._agent_before_pids and (is_launch or pi not in claimed_pids):
+                        self._agent_tracked_pids.add(pi)
+            if hwnds:
+                for h in hwnds:
+                    hi = int(h or 0)
+                    if not hi or hi == main_hwnd:
+                        continue
+                    if is_launch and hi not in self._agent_before_hwnds:
+                        self._agent_launched_hwnds.add(hi)
+                    if (
+                        hi not in self._agent_before_hwnds
+                        and hi not in self._agent_guard_yielded_hwnds
+                        and hi not in self._agent_user_claimed_hwnds
+                    ):
+                        self._agent_tracked_hwnds.add(hi)
+
+            # NEVER overwrite a newer live user foreground switch (e.g. Chrome) with a stale pre-call prev_fg
+            excluded_hwnds = set(self._agent_tracked_hwnds) | {
+                h for h in self._agent_claimed_focus_watch_hwnds if h != int(real_fg or 0)
+            }
+            excluded_pids = set(self._agent_tracked_pids)
+            top_user = self._topmost_valid_user_hwnd(
+                live_rows,
+                excluded_hwnds=excluded_hwnds,
+                excluded_pids=excluded_pids,
+                user32=user32,
+            )
+
+            def _accept_fg(cand: int) -> bool:
+                if not cand or cand in excluded_hwnds:
+                    return False
+                row = rows_by_hwnd.get(cand)
+                if row is None or (row[1] and row[1] in excluded_pids):
+                    return False
+                if not self._is_valid_user_fg_row(row[0], row[1], row[3], row[4], user32):
+                    return False
+                if top_user and z_order.get(cand, 999999) > z_order.get(top_user, 999999):
+                    return False
+                return True
+
+            if _accept_fg(int(real_fg or 0)):
+                self._agent_guard_prev_fg = int(real_fg)
+            elif not _accept_fg(int(self._agent_guard_prev_fg or 0)):
+                if _accept_fg(int(prev_fg or 0)):
+                    self._agent_guard_prev_fg = int(prev_fg)
+                else:
+                    self._agent_guard_prev_fg = int(top_user or 0)
+
+            grace = max(0.4, min(float(settle_sec), 3.5))
+            disc_grace = min(grace, 3.0) if self._agent_guard_is_launch else min(grace, 1.5)
+            self._agent_guard_discover_until = now + disc_grace
+            # If no other agent call is still running, disarm completely right after the short settle grace
+            if self._agent_guard_inflight <= 0:
+                self._agent_guard_active_until = now + grace
+            else:
+                self._agent_guard_active_until = max(self._agent_guard_active_until, now + grace)
+        self._enforce_agent_guard_once()
+        self._ensure_agent_guard_thread()
+
+    def restore_minimized_agent_hwnds_behind(
+        self,
+        *,
+        pids: set[int] | None = None,
+        hwnds: set[int] | None = None,
+        before_hwnds: set[int] | None = None,
+        require_launched: bool = True,
+    ) -> list[int]:
+        """If an agent-launched window started minimized (off-screen -32000), restore it cleanly at HWND_BOTTOM without stealing focus."""
+        if sys.platform != "win32":
+            return []
+        import ctypes
+        user32 = ctypes.windll.user32
+        fg_before, rows = self._enum_visible_windows_ordered()
+        main_hwnd = self._main_window_hwnd()
+        self_pid = os.getpid()
+        pid_set = {int(p) for p in (pids or ()) if p}
+        hwnd_set = {int(h) for h in (hwnds or ()) if h}
+        before_set = {int(h) for h in (before_hwnds or ()) if h}
+        with self._agent_guard_lock:
+            claimed = set(self._agent_user_claimed_hwnds)
+            launched_h = set(self._agent_launched_hwnds)
+            launched_p = set(self._agent_launched_pids)
+        targets: list[int] = []
+        for hwnd, pid, _owner, cname, _area in rows:
+            if not hwnd or pid == self_pid or hwnd == main_hwnd or hwnd in claimed or hwnd in before_set:
+                continue
+            if cname in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(hwnd, cname, user32):
+                continue
+            if not user32.IsIconic(hwnd):
+                continue
+            is_launched = (hwnd in launched_h) or bool(pid and pid in launched_p)
+            if require_launched:
+                if not is_launched:
+                    continue
+                if (hwnd_set or pid_set) and not (hwnd in hwnd_set or (pid and pid in pid_set)):
+                    continue
+            else:
+                if not (hwnd in hwnd_set or (pid and pid in pid_set) or is_launched):
+                    continue
+            targets.append(int(hwnd))
+        restored: list[int] = []
+        for h in targets:
+            try:
+                # SW_SHOWNOACTIVATE = 4 restores off-screen minimized geometry without foreground activation
+                user32.ShowWindow(h, 4)
+                self._push_agent_hwnd_behind(h)
+                restored.append(h)
+            except Exception:
+                pass
+        if restored:
+            if fg_before and fg_before not in restored and user32.IsWindow(fg_before) and not user32.IsIconic(fg_before):
+                cur_fg = int(user32.GetForegroundWindow() or 0)
+                if cur_fg != fg_before:
+                    self._restore_foreground_window(fg_before)
+            for h in restored:
+                self._push_agent_hwnd_behind(h)
+            self._guard_log(f"unminimize_behind hwnds={restored} preserve_fg={fg_before}")
+        return restored
+
+    def untrack_agent_windows(
+        self,
+        *,
+        pids: set[int] | None = None,
+        hwnds: set[int] | None = None,
+        clear_all: bool = False,
+        clear_claimed: bool = False,
+        claim: bool = False,
+    ) -> None:
+        with self._agent_guard_lock:
+            if clear_all:
+                self._agent_tracked_pids.clear()
+                self._agent_tracked_hwnds.clear()
+                self._agent_claimed_focus_watch_hwnds.clear()
+                self._agent_before_hwnds.clear()
+                self._agent_before_pids.clear()
+                self._agent_guard_yielded_hwnds.clear()
+                self._agent_guard_prev_fg = 0
+                self._agent_guard_restore_count = 0
+                self._agent_guard_inflight = 0
+                self._agent_guard_discover_until = 0.0
+                self._agent_guard_active_until = 0.0
+                self._agent_guard_is_launch = False
+                self._agent_last_disarm_ts = time.time()
+                if clear_claimed:
+                    self._agent_user_claimed_hwnds.clear()
+                    self._agent_launched_pids.clear()
+                    self._agent_launched_hwnds.clear()
+                return
+            if pids:
+                self._agent_tracked_pids.difference_update(int(p) for p in pids if p)
+            if hwnds:
+                clean_h = {int(h) for h in hwnds if h}
+                self._agent_tracked_hwnds.difference_update(clean_h)
+                self._agent_claimed_focus_watch_hwnds.difference_update(clean_h)
+                self._agent_guard_yielded_hwnds.update(clean_h)
+                if claim:
+                    self._agent_user_claimed_hwnds.update(clean_h)
+
+    def _enforce_agent_guard_once(self) -> bool:
+        """Keep tracked agent windows behind ONLY during active agent work + brief settle; yield immediately and persistently to user."""
+        if sys.platform != "win32":
+            return False
+        import ctypes
+
+        now = time.time()
+        self_pid = os.getpid()
+        fg_hwnd, rows = self._enum_visible_windows_ordered()
+        if not rows:
+            return False
+
+        user32 = ctypes.windll.user32
+        z_order = {hwnd: idx for idx, (hwnd, _pid, _owner, _cname, _area) in enumerate(rows)}
+        visible_map = {hwnd: pid for hwnd, pid, _owner, _cname, _area in rows}
+        owner_map = {hwnd: owner for hwnd, _pid, owner, _cname, _area in rows}
+        rows_by_hwnd = {hwnd: (hwnd, pid, owner, cname, area) for hwnd, pid, owner, cname, area in rows}
+
+        with self._agent_guard_lock:
+            inflight = self._agent_guard_inflight > 0
+            if not inflight and now >= self._agent_guard_active_until:
+                # Action + settle grace finished: release transient guard sets while KEEPING persistent user-claimed HWNDs
+                _had = bool(self._agent_tracked_hwnds or self._agent_tracked_pids or self._agent_claimed_focus_watch_hwnds)
+                _rel_h = sorted(self._agent_tracked_hwnds)
+                _rel_p = sorted(self._agent_tracked_pids)
+                self._agent_tracked_pids.clear()
+                self._agent_tracked_hwnds.clear()
+                self._agent_claimed_focus_watch_hwnds.clear()
+                self._agent_before_hwnds.clear()
+                self._agent_before_pids.clear()
+                self._agent_guard_yielded_hwnds.clear()
+                self._agent_guard_prev_fg = 0
+                self._agent_guard_restore_count = 0
+                self._agent_guard_discover_until = 0.0
+                self._agent_guard_active_until = 0.0
+                self._agent_guard_is_launch = False
+                self._agent_guard_last_push_ts.clear()
+                self._agent_guard_user_switch_until = 0.0
+                self._agent_last_disarm_ts = now
+                self._agent_user_claimed_hwnds = {h for h in self._agent_user_claimed_hwnds if user32.IsWindow(h)}
+                self._agent_launched_hwnds = {h for h in self._agent_launched_hwnds if user32.IsWindow(h)}
+                if _had:
+                    self._guard_log(f"disarm hwnds={_rel_h} pids={_rel_p} claimed={sorted(self._agent_user_claimed_hwnds)}")
+                return False
+
+            discovering = inflight or (now < self._agent_guard_discover_until)
+            main_hwnd = self._main_window_hwnd()
+            self._agent_tracked_hwnds = {h for h in self._agent_tracked_hwnds if user32.IsWindow(h)}
+            self._agent_claimed_focus_watch_hwnds = {h for h in self._agent_claimed_focus_watch_hwnds if user32.IsWindow(h)}
+            self._agent_user_claimed_hwnds = {h for h in self._agent_user_claimed_hwnds if user32.IsWindow(h)}
+
+            for hwnd, pid, owner, cname, area in rows:
+                if pid == self_pid or hwnd == main_hwnd:
+                    continue
+                if hwnd in self._agent_user_claimed_hwnds or hwnd in self._agent_guard_yielded_hwnds:
+                    continue
+                if self._is_cua_overlay_window(hwnd, cname, user32):
+                    continue
+                if pid in self._agent_tracked_pids:
+                    self._agent_tracked_hwnds.add(hwnd)
+                    continue
+                if owner and owner not in self._agent_user_claimed_hwnds and (
+                    owner in self._agent_tracked_hwnds or visible_map.get(owner, 0) in self._agent_tracked_pids
+                ):
+                    self._agent_tracked_hwnds.add(hwnd)
+                    continue
+                if discovering and hwnd not in self._agent_before_hwnds:
+                    if cname not in self._IGNORED_BG_CLASSES and area >= 1600:
+                        if owner and owner in self._agent_user_claimed_hwnds and not self._agent_guard_is_launch:
+                            continue
+                        self._agent_tracked_hwnds.add(hwnd)
+                        if self._agent_guard_is_launch:
+                            self._agent_launched_hwnds.add(hwnd)
+                        if pid and pid not in self._agent_before_pids:
+                            self._agent_tracked_pids.add(pid)
+                            if self._agent_guard_is_launch:
+                                self._agent_launched_pids.add(pid)
+
+            tracked_hwnds = set(self._agent_tracked_hwnds)
+            tracked_pids = set(self._agent_tracked_pids)
+            claimed_watch = set(self._agent_claimed_focus_watch_hwnds)
+            prev_fg = int(self._agent_guard_prev_fg or 0)
+
+            # Track explicit user window-switch gestures EVERY tick even while an agent action is in flight
+            fg_class = rows_by_hwnd[fg_hwnd][3] if fg_hwnd in rows_by_hwnd else ""
+            if self._is_user_switching_to_hwnd() or fg_class in self._SWITCH_UI_CLASSES:
+                self._agent_guard_user_switch_until = max(self._agent_guard_user_switch_until, now + 1.5)
+
+            # Instant, PERSISTENT user yield: once user touches or switches to a window, it enters
+            # _agent_user_claimed_hwnds and is NEVER pushed back down by subsequent agent actions.
+            yielded_now: set[int] = set()
+            yield_reasons: list[str] = []
+            watch_set = tracked_hwnds | claimed_watch
+            for th in list(watch_set):
+                if self._is_user_clicking_hwnd(th):
+                    yielded_now.add(th)
+                    yield_reasons.append(f"click_hwnd:{th}")
+            if fg_hwnd in watch_set and now <= self._agent_guard_user_switch_until:
+                yielded_now.add(fg_hwnd)
+                yield_reasons.append(f"switch_hwnd:{fg_hwnd}")
+
+            if yielded_now:
+                yielded_pids = {visible_map.get(h, 0) for h in yielded_now if visible_map.get(h, 0)}
+                self._agent_user_claimed_hwnds.update(yielded_now)
+                self._agent_guard_yielded_hwnds.update(yielded_now)
+                self._agent_tracked_hwnds.difference_update(yielded_now)
+                self._agent_claimed_focus_watch_hwnds.difference_update(yielded_now)
+                self._agent_tracked_pids.difference_update(yielded_pids)
+                tracked_hwnds.difference_update(yielded_now)
+                claimed_watch.difference_update(yielded_now)
+                tracked_pids.difference_update(yielded_pids)
+                self._guard_log(f"yield reasons={yield_reasons} claimed={sorted(self._agent_user_claimed_hwnds)} pids={sorted(yielded_pids)}")
+
+            fg_in_tracked = bool(
+                fg_hwnd
+                and fg_hwnd not in self._agent_user_claimed_hwnds
+                and (fg_hwnd in tracked_hwnds or visible_map.get(fg_hwnd, 0) in tracked_pids)
+            )
+            fg_in_claimed_watch = bool(fg_hwnd and fg_hwnd in claimed_watch and prev_fg and prev_fg != fg_hwnd)
+            fg_is_stolen = fg_in_tracked or fg_in_claimed_watch
+
+            excluded_fg_hwnds = tracked_hwnds | {h for h in claimed_watch if h != prev_fg}
+            top_user = self._topmost_valid_user_hwnd(
+                rows,
+                excluded_hwnds=excluded_fg_hwnds,
+                excluded_pids=tracked_pids,
+                user32=user32,
+            )
+
+            fg_row = rows_by_hwnd.get(fg_hwnd)
+            if fg_hwnd and not fg_is_stolen and fg_row is not None and self._is_valid_user_fg_row(fg_row[0], fg_row[1], fg_row[3], fg_row[4], user32):
+                self._agent_guard_prev_fg = fg_hwnd
+                prev_fg = fg_hwnd
+            else:
+                prev_row = rows_by_hwnd.get(prev_fg)
+                prev_valid = bool(
+                    prev_fg
+                    and prev_fg not in excluded_fg_hwnds
+                    and prev_row is not None
+                    and (not prev_row[1] or prev_row[1] not in tracked_pids)
+                    and self._is_valid_user_fg_row(prev_row[0], prev_row[1], prev_row[3], prev_row[4], user32)
+                )
+                if not prev_valid or (top_user and z_order.get(top_user, 999999) < z_order.get(prev_fg, 999999)):
+                    # Never restore a buried window (e.g. stale Gemini Control) over Chrome!
+                    prev_fg = int(top_user or 0)
+                    self._agent_guard_prev_fg = prev_fg
+
+            stay_active = inflight or (now < self._agent_guard_active_until)
+            do_restore = False
+            if fg_is_stolen and prev_fg and prev_fg != fg_hwnd and (now - self._agent_guard_last_restore_ts) >= 0.10 and self._agent_guard_restore_count < 15:
+                do_restore = True
+                self._agent_guard_last_restore_ts = now
+                self._agent_guard_restore_count += 1
+
+            push_candidates: list[int] = []
+            lowest_user_z = z_order.get(prev_fg, -1) if prev_fg else -1
+            for idx, (hwnd, pid, _owner, cname, area) in enumerate(rows):
+                if hwnd in tracked_hwnds or (pid and pid in tracked_pids):
+                    continue
+                if not self._is_valid_user_fg_row(hwnd, pid, cname, area, user32):
+                    continue
+                lowest_user_z = max(lowest_user_z, idx)
+
+            for hwnd, pid, _owner, cname, _area in rows:
+                if hwnd == main_hwnd or hwnd == prev_fg or hwnd in self._agent_user_claimed_hwnds:
+                    continue
+                if self._is_cua_overlay_window(hwnd, cname, user32):
+                    continue
+                if hwnd in tracked_hwnds or (pid and pid in tracked_pids):
+                    h_z = z_order.get(hwnd, 999999)
+                    need_push = (lowest_user_z >= 0 and h_z < lowest_user_z) or (lowest_user_z < 0 and h_z == 0)
+                    if need_push and (now - self._agent_guard_last_push_ts.get(hwnd, 0.0)) >= 0.10:
+                        self._agent_guard_last_push_ts[hwnd] = now
+                        push_candidates.append(hwnd)
+
+            # Push owner windows before owned popups so dialogs settle cleanly above owner & below user windows
+            push_candidates.sort(key=lambda h: 1 if owner_map.get(h) else 0)
+
+        if do_restore:
+            self._guard_log(f"restore_fg stolen_by={fg_hwnd} restore_to={prev_fg}")
+            self._restore_foreground_window(prev_fg)
+
+        # Keep ONLY un-claimed guarded agent windows beneath user windows
+        for hwnd in push_candidates:
+            self._push_agent_hwnd_behind(hwnd)
+
+        return stay_active
+
+    def _ensure_agent_guard_thread(self) -> None:
+        if sys.platform != "win32":
+            return
+        with self._agent_guard_lock:
+            t = self._agent_guard_thread
+            if t is not None and t.is_alive():
+                return
+
+            def _loop() -> None:
+                while not self._exiting_done:
+                    try:
+                        keep = self._enforce_agent_guard_once()
+                    except Exception:
+                        keep = False
+                    if not keep:
+                        break
+                    with self._agent_guard_lock:
+                        fast = self._agent_guard_inflight > 0 or time.time() < self._agent_guard_discover_until
+                    time.sleep(0.03 if fast else 0.08)
+
+            th = threading.Thread(target=_loop, daemon=True, name="agent-bg-win-guard")
+            self._agent_guard_thread = th
+            th.start()
+
+    # ------------------------------------------------------------------
+    # Win32 Background Keyboard, Text & Shortcut Delivery
+    # ------------------------------------------------------------------
+    _BG_INPUT_CLASS_PRIORITY = {
+        "_wwg": 1,
+        "excel7": 1,
+        "paneclassdc": 1,
+        "richeditd2dpt": 2,
+        "richedit60w": 2,
+        "richedit50w": 2,
+        "richedit20w": 2,
+        "richedit20a": 2,
+        "edit": 2,
+        "scintilla": 2,
+        "chrome_renderwidgethosthwnd": 3,
+        "mozillawindowclass": 3,
+    }
+
+    _BG_VK_MAP = {
+        "enter": 0x0D, "return": 0x0D, "kp_enter": 0x0D,
+        "tab": 0x09,
+        "escape": 0x1B, "esc": 0x1B,
+        "space": 0x20, " ": 0x20,
+        "backspace": 0x08, "back": 0x08,
+        "delete": 0x2E, "del": 0x2E,
+        "insert": 0x2D, "ins": 0x2D,
+        "home": 0x24, "end": 0x23,
+        "pageup": 0x21, "page_up": 0x21, "pgup": 0x21, "prior": 0x21,
+        "pagedown": 0x22, "page_down": 0x22, "pgdn": 0x22, "next": 0x22,
+        "left": 0x25, "arrowleft": 0x25,
+        "up": 0x26, "arrowup": 0x26,
+        "right": 0x27, "arrowright": 0x27,
+        "down": 0x28, "arrowdown": 0x28,
+        "ctrl": 0x11, "control": 0x11, "lctrl": 0x11, "rctrl": 0x11,
+        "shift": 0x10, "lshift": 0x10, "rshift": 0x10,
+        "alt": 0x12, "menu": 0x12, "lalt": 0x12, "ralt": 0x12,
+        "win": 0x5B, "lwin": 0x5B, "rwin": 0x5C, "super": 0x5B, "cmd": 0x5B, "command": 0x5B, "meta": 0x5B,
+        "capslock": 0x14, "numlock": 0x90, "scrolllock": 0x91,
+        "printscreen": 0x2C, "pause": 0x13, "apps": 0x5D,
+        **{f"f{i}": 0x6F + i for i in range(1, 25)},
+    }
+
+    _BG_EXTENDED_VKS = {
+        0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E, 0x5B, 0x5C, 0x5D,
+    }
+
+    _BG_SHORTCUT_ALIASES = {
+        "select_all": ["ctrl", "a"],
+        "undo": ["ctrl", "z"],
+        "redo": ["ctrl", "y"],
+        "save": ["ctrl", "s"],
+        "find": ["ctrl", "f"],
+        "copy": ["ctrl", "c"],
+        "paste": ["ctrl", "v"],
+        "cut": ["ctrl", "x"],
+    }
+
+    @classmethod
+    def _parse_bg_vk_key(cls, key_name: str) -> tuple[int, bool]:
+        raw = str(key_name or "")
+        low = raw.strip().lower()
+        if raw == " ":
+            low = "space"
+        if low in cls._BG_VK_MAP:
+            vk = cls._BG_VK_MAP[low]
+            return vk, (vk in cls._BG_EXTENDED_VKS)
+        if len(low) == 1:
+            ch = low
+            if "a" <= ch <= "z" or "0" <= ch <= "9":
+                return ord(ch.upper()), False
+            if sys.platform == "win32":
+                try:
+                    import ctypes
+                    res = int(ctypes.windll.user32.VkKeyScanW(ord(raw.strip()[0])))
+                    if res != -1:
+                        return (res & 0xFF), False
+                except Exception:
+                    pass
+        return 0, False
+
+    @classmethod
+    def resolve_bg_input_target_hwnd(cls, hwnd: int) -> tuple[int, int, str]:
+        """Resolve (top_hwnd, active_visible_edit_hwnd, class_name) without changing Z-order or foreground."""
+        if sys.platform != "win32" or not hwnd:
+            return 0, 0, ""
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        is_real_ctypes = isinstance(getattr(user32, "IsWindow", None), ctypes._CFuncPtr)
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+
+        if not user32.IsWindow(_hp(int(hwnd))):
+            return 0, 0, ""
+
+        cls_buf = ctypes.create_unicode_buffer(128)
+        user32.GetClassNameW(_hp(int(hwnd)), cls_buf, 128)
+        passed_cls = str(cls_buf.value or "")
+        root_hwnd = int(user32.GetAncestor(_hp(int(hwnd)), 2) or hwnd)  # GA_ROOT = 2
+        if not user32.IsWindow(_hp(root_hwnd)):
+            root_hwnd = int(hwnd)
+
+        # If caller already passed a specific visible child edit control, honor it directly
+        if int(hwnd) != root_hwnd and passed_cls.lower() in cls._BG_INPUT_CLASS_PRIORITY:
+            return root_hwnd, int(hwnd), passed_cls
+
+        class _GUITHREADINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD), ("flags", wt.DWORD),
+                ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND),
+                ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND),
+                ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND),
+                ("rcCaret", wt.RECT),
+            ]
+
+        gui_focus = 0
+        try:
+            top_tid = int(user32.GetWindowThreadProcessId(_hp(root_hwnd), None) or 0)
+            if top_tid:
+                gti = _GUITHREADINFO()
+                gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
+                if user32.GetGUIThreadInfo(top_tid, ctypes.byref(gti)):
+                    gf = int(gti.hwndFocus or 0)
+                    if gf and user32.IsWindow(_hp(gf)) and user32.IsWindowVisible(_hp(gf)):
+                        gf_root = int(user32.GetAncestor(_hp(gf), 2) or gf)
+                        if gf_root == root_hwnd:
+                            gui_focus = gf
+        except Exception:
+            gui_focus = 0
+
+        children: list[tuple[int, int, str, int]] = []
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+        rc = wt.RECT()
+
+        def _cb(ch_raw: Any, _lp: Any) -> bool:
+            try:
+                ch = int(ch_raw or 0)
+                if not ch or not user32.IsWindowVisible(_hp(ch)) or not user32.IsWindowEnabled(_hp(ch)):
+                    return True
+                user32.GetClassNameW(_hp(ch), cls_buf, 128)
+                cname = str(cls_buf.value or "")
+                prio = cls._BG_INPUT_CLASS_PRIORITY.get(cname.lower(), 99)
+                area = 0
+                if user32.GetWindowRect(_hp(ch), ctypes.byref(rc)):
+                    area = max(0, int(rc.right - rc.left)) * max(0, int(rc.bottom - rc.top))
+                if area > 0 or prio < 99:
+                    children.append((prio, -area, cname, ch))
+            except Exception:
+                pass
+            return True
+
+        cb_fn = WNDENUMPROC(_cb)
+        user32.EnumChildWindows(_hp(root_hwnd), cb_fn, 0)
+
+        # If GetGUIThreadInfo already points to a visible Tier-1 edit child inside root_hwnd, prefer it
+        if gui_focus and gui_focus != root_hwnd:
+            user32.GetClassNameW(_hp(gui_focus), cls_buf, 128)
+            gf_cls = str(cls_buf.value or "")
+            if gf_cls.lower() in cls._BG_INPUT_CLASS_PRIORITY:
+                return root_hwnd, gui_focus, gf_cls
+
+        tier1 = [item for item in children if item[0] < 99]
+        if tier1:
+            tier1.sort()
+            _p, _na, best_cls, best_hwnd = tier1[0]
+            return root_hwnd, best_hwnd, best_cls
+
+        if gui_focus and gui_focus != root_hwnd:
+            user32.GetClassNameW(_hp(gui_focus), cls_buf, 128)
+            return root_hwnd, gui_focus, str(cls_buf.value or "")
+
+        user32.GetClassNameW(_hp(root_hwnd), cls_buf, 128)
+        return root_hwnd, root_hwnd, str(cls_buf.value or "")
+
+    @staticmethod
+    def _prime_bg_input_focus(top_hwnd: int, target_hwnd: int) -> None:
+        if sys.platform != "win32" or not top_hwnd:
+            return
+        import ctypes
+        user32 = ctypes.windll.user32
+        is_real_ctypes = isinstance(getattr(user32, "PostMessageW", None), ctypes._CFuncPtr)
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+        user32.PostMessageW(_hp(top_hwnd), 0x0006, 1, 0)  # WM_ACTIVATE(WA_ACTIVE)
+        if target_hwnd and target_hwnd != top_hwnd:
+            user32.PostMessageW(_hp(target_hwnd), 0x0007, 0, 0)  # WM_SETFOCUS
+        time.sleep(0.015)
+
+    def deliver_background_text(
+        self,
+        hwnd: int,
+        text: str,
+        *,
+        press_enter: bool = False,
+    ) -> dict[str, Any]:
+        """Deliver Unicode text (with newlines/tabs) directly to the visible edit surface in background."""
+        if sys.platform != "win32":
+            return {"success": False, "error": "Win32 background text delivery only supported on Windows."}
+        import ctypes
+        top_hwnd, target_hwnd, cname = self.resolve_bg_input_target_hwnd(int(hwnd or 0))
+        if not top_hwnd or not target_hwnd:
+            return {"success": False, "error": f"Invalid target window handle: {hwnd}"}
+
+        user32 = ctypes.windll.user32
+        is_real_ctypes = isinstance(getattr(user32, "PostMessageW", None), ctypes._CFuncPtr)
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+
+        self._prime_bg_input_focus(top_hwnd, target_hwnd)
+        norm = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+        char_delay = 0.004 if len(norm) <= 350 else 0.002
+        sc_ret = int(user32.MapVirtualKeyW(0x0D, 0) or 0)
+        sc_tab = int(user32.MapVirtualKeyW(0x09, 0) or 0)
+
+        for ch in norm:
+            if ch == "\n":
+                time.sleep(0.015)
+                user32.PostMessageW(_hp(target_hwnd), 0x0100, 0x0D, 1 | (sc_ret << 16))
+                time.sleep(0.012)
+                user32.PostMessageW(_hp(target_hwnd), 0x0101, 0x0D, 0xC0000001 | (sc_ret << 16))
+                time.sleep(0.040)
+            elif ch == "\t":
+                time.sleep(0.010)
+                user32.PostMessageW(_hp(target_hwnd), 0x0100, 0x09, 1 | (sc_tab << 16))
+                time.sleep(0.010)
+                user32.PostMessageW(_hp(target_hwnd), 0x0101, 0x09, 0xC0000001 | (sc_tab << 16))
+                time.sleep(0.025)
+            else:
+                raw_u16 = ch.encode("utf-16le")
+                for idx in range(0, len(raw_u16), 2):
+                    code_unit = int.from_bytes(raw_u16[idx:idx + 2], "little")
+                    user32.PostMessageW(_hp(target_hwnd), 0x0102, code_unit, 1)  # WM_CHAR
+                time.sleep(char_delay)
+
+        if press_enter:
+            time.sleep(0.025)
+            user32.PostMessageW(_hp(target_hwnd), 0x0100, 0x0D, 1 | (sc_ret << 16))
+            time.sleep(0.012)
+            user32.PostMessageW(_hp(target_hwnd), 0x0101, 0x0D, 0xC0000001 | (sc_ret << 16))
+            time.sleep(0.040)
+        else:
+            time.sleep(0.025)
+
+        return {
+            "success": True,
+            "status": "ok",
+            "route": "win32_bg_text",
+            "delivery": {"mode": "background"},
+            "effect": "delivered",
+            "top_hwnd": top_hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": cname,
+            "chars": len(norm),
+        }
+
+    def deliver_background_key(
+        self,
+        hwnd: int,
+        key: str,
+        *,
+        repeat: int = 1,
+    ) -> dict[str, Any]:
+        """Deliver a single key press (enter/backspace/arrows/home/end/printable) in background."""
+        if sys.platform != "win32":
+            return {"success": False, "error": "Win32 background key delivery only supported on Windows."}
+        vk, is_ext = self._parse_bg_vk_key(key)
+        if not vk:
+            return {"success": False, "error": f"Unsupported key name: {key}"}
+        top_hwnd, target_hwnd, cname = self.resolve_bg_input_target_hwnd(int(hwnd or 0))
+        if not top_hwnd or not target_hwnd:
+            return {"success": False, "error": f"Invalid target window handle: {hwnd}"}
+
+        import ctypes
+        user32 = ctypes.windll.user32
+        is_real_ctypes = isinstance(getattr(user32, "PostMessageW", None), ctypes._CFuncPtr)
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+
+        self._prime_bg_input_focus(top_hwnd, target_hwnd)
+        sc = int(user32.MapVirtualKeyW(vk, 0) or 0)
+        ef = 0x01000000 if is_ext else 0
+        lp_down = 1 | (sc << 16) | ef
+        lp_up = 0xC0000001 | (sc << 16) | ef
+        raw_s = str(key or "")
+        is_space = (vk == 0x20)
+        send_wm_char = (len(raw_s.strip()) == 1 and ord(raw_s.strip()) >= 32 and vk != 0x20)
+        cnt = max(1, min(20, int(repeat or 1)))
+        for _ in range(cnt):
+            if is_space:
+                user32.PostMessageW(_hp(target_hwnd), 0x0102, 0x20, 1)  # WM_CHAR space keeps exact queue order
+                time.sleep(0.025)
+            else:
+                user32.PostMessageW(_hp(target_hwnd), 0x0100, vk, lp_down)
+                if send_wm_char:
+                    user32.PostMessageW(_hp(target_hwnd), 0x0102, ord(raw_s.strip()[0]), 1)
+                time.sleep(0.012)
+                user32.PostMessageW(_hp(target_hwnd), 0x0101, vk, lp_up)
+                time.sleep(0.040)
+
+        return {
+            "success": True,
+            "status": "ok",
+            "route": "win32_bg_key",
+            "delivery": {"mode": "background"},
+            "effect": "delivered",
+            "top_hwnd": top_hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": cname,
+            "key": str(key),
+        }
+
+    def deliver_background_hotkey(
+        self,
+        hwnd: int,
+        keys: list[str] | str,
+    ) -> dict[str, Any]:
+        """Deliver key combinations/shortcuts in background via Win32 Edit messages or AttachThreadInput+SetKeyboardState."""
+        if sys.platform != "win32":
+            return {"success": False, "error": "Win32 background hotkey delivery only supported on Windows."}
+
+        if isinstance(keys, str):
+            low_s = keys.strip().lower()
+            if low_s in self._BG_SHORTCUT_ALIASES:
+                key_list = list(self._BG_SHORTCUT_ALIASES[low_s])
+            else:
+                key_list = [p.strip() for p in keys.replace("+", " ").split() if p.strip()]
+        else:
+            key_list = [str(k).strip() for k in (keys or []) if str(k).strip()]
+            if len(key_list) == 1 and key_list[0].lower() in self._BG_SHORTCUT_ALIASES:
+                key_list = list(self._BG_SHORTCUT_ALIASES[key_list[0].lower()])
+
+        if not key_list:
+            return {"success": False, "error": "Empty hotkey sequence."}
+
+        mod_vks: list[int] = []
+        main_vk = 0
+        main_ext = False
+        for token in key_list:
+            vk, is_ext = self._parse_bg_vk_key(token)
+            if not vk:
+                return {"success": False, "error": f"Unsupported hotkey token: {token}"}
+            if vk in (0x10, 0x11, 0x12, 0x5B, 0x5C):
+                if vk not in mod_vks:
+                    mod_vks.append(vk)
+            else:
+                main_vk = vk
+                main_ext = is_ext
+        if not main_vk and mod_vks:
+            main_vk = mod_vks.pop()
+
+        top_hwnd, target_hwnd, cname = self.resolve_bg_input_target_hwnd(int(hwnd or 0))
+        if not top_hwnd or not target_hwnd:
+            return {"success": False, "error": f"Invalid target window handle: {hwnd}"}
+
+        import ctypes
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        is_real_ctypes = isinstance(getattr(user32, "PostMessageW", None), ctypes._CFuncPtr)
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+
+        self._prime_bg_input_focus(top_hwnd, target_hwnd)
+
+        # Synchronous Win32 edit messages for standard Edit / RichEdit controls (e.g. Win11 Notepad)
+        c_low = cname.lower()
+        if mod_vks == [0x11] and c_low in ("richeditd2dpt", "richedit60w", "richedit50w", "richedit20w", "richedit20a", "edit"):
+            msg_map = {
+                ord("A"): (0x00B1, 0, -1),  # EM_SETSEL
+                ord("C"): (0x0301, 0, 0),   # WM_COPY
+                ord("X"): (0x0300, 0, 0),   # WM_CUT
+                ord("V"): (0x0302, 0, 0),   # WM_PASTE
+                ord("Z"): (0x0304, 0, 0),   # WM_UNDO
+            }
+            if main_vk in msg_map:
+                m_id, wp, lp = msg_map[main_vk]
+                user32.SendMessageW(_hp(target_hwnd), m_id, wp, lp)
+                time.sleep(0.03)
+                return {
+                    "success": True,
+                    "status": "ok",
+                    "route": "win32_bg_edit_msg",
+                    "delivery": {"mode": "background"},
+                    "effect": "delivered",
+                    "top_hwnd": top_hwnd,
+                    "target_hwnd": target_hwnd,
+                    "target_class": cname,
+                    "keys": key_list,
+                }
+
+        target_tid = int(user32.GetWindowThreadProcessId(_hp(target_hwnd), None) or 0)
+        my_tid = int(kernel32.GetCurrentThreadId() or 0)
+        attached = False
+        old_state = (ctypes.c_ubyte * 256)()
+        new_state = (ctypes.c_ubyte * 256)()
+        try:
+            if target_tid and target_tid != my_tid:
+                attached = bool(user32.AttachThreadInput(my_tid, target_tid, True))
+            user32.GetKeyboardState(old_state)
+            ctypes.memmove(new_state, old_state, 256)
+            for mv in mod_vks:
+                new_state[mv] = 0x80
+                if mv == 0x11:
+                    new_state[0xA2] = 0x80
+                elif mv == 0x10:
+                    new_state[0xA0] = 0x80
+                elif mv == 0x12:
+                    new_state[0xA4] = 0x80
+            user32.SetKeyboardState(new_state)
+            for mv in mod_vks:
+                sc_m = int(user32.MapVirtualKeyW(mv, 0) or 0)
+                ef_m = 0x01000000 if mv in self._BG_EXTENDED_VKS else 0
+                user32.PostMessageW(_hp(target_hwnd), 0x0100, mv, 1 | (sc_m << 16) | ef_m)
+            sc_k = int(user32.MapVirtualKeyW(main_vk, 0) or 0)
+            ef_k = 0x01000000 if main_ext else 0
+            user32.PostMessageW(_hp(target_hwnd), 0x0100, main_vk, 1 | (sc_k << 16) | ef_k)
+            time.sleep(0.030)
+            user32.PostMessageW(_hp(target_hwnd), 0x0101, main_vk, 0xC0000001 | (sc_k << 16) | ef_k)
+            for mv in reversed(mod_vks):
+                sc_m = int(user32.MapVirtualKeyW(mv, 0) or 0)
+                ef_m = 0x01000000 if mv in self._BG_EXTENDED_VKS else 0
+                user32.PostMessageW(_hp(target_hwnd), 0x0101, mv, 0xC0000001 | (sc_m << 16) | ef_m)
+            time.sleep(0.045)
+        finally:
+            try:
+                user32.SetKeyboardState(old_state)
+            except Exception:
+                pass
+            if attached:
+                try:
+                    user32.AttachThreadInput(my_tid, target_tid, False)
+                except Exception:
+                    pass
+
+        return {
+            "success": True,
+            "status": "ok",
+            "route": "win32_bg_hotkey",
+            "delivery": {"mode": "background"},
+            "effect": "delivered",
+            "top_hwnd": top_hwnd,
+            "target_hwnd": target_hwnd,
+            "target_class": cname,
+            "keys": key_list,
+        }
 
     def create_account_window(self, acc: dict[str, Any], bridge: Any) -> Any:
         acc_id = str(acc.get("id") or "default")
@@ -1781,7 +3540,14 @@ class WindowApi:
 
     @staticmethod
     def _build_webview2_browser_args() -> str:
-        args = "--disable-features=ElasticOverscroll"
+        args = (
+            "--disable-features=ElasticOverscroll,CalculateNativeWinOcclusion,IntensiveWakeUpThrottling "
+            "--disable-background-timer-throttling "
+            "--disable-renderer-backgrounding "
+            "--disable-backgrounding-occluded-windows "
+            "--disable-background-media-suspend "
+            "--autoplay-policy=no-user-gesture-required"
+        )
         try:
             import webview  # type: ignore
 
@@ -1821,15 +3587,97 @@ class WindowApi:
         props.AdditionalBrowserArguments = self._build_webview2_browser_args()
         return props
 
+    def _resolve_shared_wv2_env_ui(self, main_native: Any, target_prof_dir: str) -> Any:
+        def _norm_base(raw_p: str) -> str:
+            s = _normalize_profile_dir_str(raw_p)
+            if not s:
+                return ""
+            try:
+                p = Path(s)
+                if p.name.lower() == "ebwebview":
+                    p = p.parent
+                return os.path.normcase(os.path.abspath(str(p)))
+            except Exception:
+                return s.lower()
+
+        want = _norm_base(target_prof_dir)
+        if not want:
+            return None
+
+        # 1. Reuse the main UI WebView2 environment whenever profile folder matches (prevents
+        #    EnsureCoreWebView2Async(None) deadlock/hang on shared UserDataFolder!).
+        try:
+            main_browser = getattr(main_native, "browser", None) if main_native is not None else None
+            main_wv = getattr(main_browser, "webview", None) if main_browser is not None else None
+            main_core = getattr(main_wv, "CoreWebView2", None) if main_wv is not None else None
+            main_env = getattr(main_core, "Environment", None) if main_core is not None else None
+            if main_env is not None:
+                env_dir = _norm_base(str(getattr(main_env, "UserDataFolder", "") or ""))
+                cfg_dir = ""
+                if self._runtime is not None and getattr(self._runtime, "cfg", None) is not None:
+                    cfg_dir = _norm_base(str(getattr(self._runtime.cfg, "webview_profile_dir", "") or ""))
+                if want == env_dir or (cfg_dir and want == cfg_dir):
+                    return main_env
+        except Exception:
+            pass
+
+        # 2. Reuse any already-initialized chat/split WebView2 environment for this exact profile.
+        candidates: list[dict[str, Any]] = []
+        try:
+            with self._chat_lock:
+                candidates.extend(list(self._chat_views.values()))
+        except Exception:
+            pass
+        try:
+            with self._split_lock:
+                for tlist in self._split_tabs.values():
+                    candidates.extend(list(tlist))
+        except Exception:
+            pass
+        for ent in candidates:
+            if not ent.get("ready"):
+                continue
+            wv = ent.get("wv")
+            if wv is None or getattr(wv, "IsDisposed", False):
+                continue
+            try:
+                core = getattr(wv, "CoreWebView2", None)
+                env = getattr(core, "Environment", None) if core is not None else None
+                if env is not None:
+                    env_dir = _norm_base(str(getattr(env, "UserDataFolder", "") or ""))
+                    if want == env_dir:
+                        return env
+            except Exception:
+                continue
+        return None
+
     def _enqueue_wv2_init_ui(self, prof_dir: str, start_cb: Any) -> None:
         key = _normalize_profile_dir_str(prof_dir) or "__default__"
-        q = self._wv2_init_queues.setdefault(key, {"active": False, "pending": []})
+        q = self._wv2_init_queues.setdefault(key, {"active": False, "pending": [], "gen": 0})
         if not q["active"]:
             q["active"] = True
+            q["gen"] = int(q.get("gen", 0)) + 1
+            cur_gen = q["gen"]
             try:
                 start_cb()
             except Exception:
                 self._finish_wv2_init_ui(key)
+                return
+            # Safety watchdog: never let a single stalled WebView2 init freeze the whole queue.
+            def _wd() -> None:
+                time.sleep(10.0)
+                if q.get("active") and q.get("gen") == cur_gen:
+                    self._log_ui(f"wv2 init queue watchdog unlocking stalled profile: {key}")
+                    try:
+                        main_native = getattr(self._window, "native", None) if self._window is not None else None
+                        if main_native is not None and not getattr(main_native, "IsDisposed", False):
+                            from System import Action  # type: ignore
+                            main_native.BeginInvoke(Action(lambda: self._finish_wv2_init_ui(key)))
+                        else:
+                            self._finish_wv2_init_ui(key)
+                    except Exception:
+                        self._finish_wv2_init_ui(key)
+            threading.Thread(target=_wd, daemon=True, name="wv2-queue-wd").start()
         else:
             q["pending"].append(start_cb)
 
@@ -1843,9 +3691,11 @@ class WindowApi:
         if not q:
             return
         q["active"] = False
+        q["gen"] = int(q.get("gen", 0)) + 1
         while q["pending"]:
             nxt = q["pending"].pop(0)
             q["active"] = True
+            q["gen"] = int(q.get("gen", 0)) + 1
             try:
                 nxt()
                 return
@@ -1863,11 +3713,38 @@ class WindowApi:
         except Exception:
             pass
 
-    def _get_or_create_split_entry_ui(self, main_native: Any, acc_id: str, prof_dir: str, initial_url: str) -> dict[str, Any]:
+    def pick_workspace_folder(self, current_dir: str = "") -> dict[str, Any]:
+        """Open a native folder picker dialog for selecting the workspace directory."""
+        if sys.platform == "win32" and self._window is not None:
+            try:
+                import webview  # type: ignore
+                kwargs: dict[str, Any] = {}
+                cur = str(current_dir or "").strip()
+                if cur and Path(cur).exists():
+                    kwargs["directory"] = cur
+                res = self._window.create_file_dialog(webview.FOLDER_DIALOG, **kwargs)
+                if res and len(res) > 0:
+                    return {"success": True, "path": str(res[0])}
+                return {"success": False, "cancelled": True}
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+        return {"success": False, "error": "בחירת תיקייה נתמכת באפליקציית שולחן העבודה"}
+
+    def _get_or_create_split_entry_ui(self, main_native: Any, acc_id: str, prof_dir: str, initial_url: str, tab_id: str = "") -> dict[str, Any]:
         with self._split_lock:
-            existing = self._split_views.get(acc_id)
-            if existing is not None:
-                return existing
+            tabs = self._split_tabs.setdefault(acc_id, [])
+            want_tid = str(tab_id or self._split_active_tab.get(acc_id) or "").strip()
+            if want_tid:
+                for t in tabs:
+                    if t.get("tab_id") == want_tid:
+                        self._split_views[acc_id] = t
+                        self._split_active_tab[acc_id] = want_tid
+                        return t
+            elif tabs:
+                first = tabs[0]
+                self._split_views[acc_id] = first
+                self._split_active_tab[acc_id] = str(first.get("tab_id") or "t1")
+                return first
 
         from Microsoft.Web.WebView2.Core import (  # type: ignore
             CoreWebView2PermissionKind,
@@ -1881,7 +3758,11 @@ class WindowApi:
         from System.Windows.Forms import DockStyle  # type: ignore
 
         start_url = self._normalize_browser_url(initial_url, default="https://www.google.com")
+        with self._split_lock:
+            self._split_tab_seq += 1
+            assigned_tid = str(tab_id or f"t{self._split_tab_seq}")
         entry: dict[str, Any] = {
+            "tab_id": assigned_tid,
             "wv": None,
             "ready": False,
             "error": "",
@@ -1896,7 +3777,9 @@ class WindowApi:
 
         def _create_wv(target_prof: str) -> Any:
             ctrl = WebView2()
-            ctrl.CreationProperties = self._build_webview2_creation_props(target_prof)
+            shared_env = self._resolve_shared_wv2_env_ui(main_native, target_prof)
+            if shared_env is None:
+                ctrl.CreationProperties = self._build_webview2_creation_props(target_prof)
             ctrl.Dock = getattr(DockStyle, "None")
             ctrl.Bounds = Rectangle(0, 0, 1280, 820)
             ctrl.Visible = False
@@ -2044,7 +3927,8 @@ class WindowApi:
                         init_done["v"] = True
                         self._finish_wv2_init_ui(prof_key)
                     return
-                ctrl.EnsureCoreWebView2Async(None)
+                shared_env = self._resolve_shared_wv2_env_ui(main_native, target_prof_dir)
+                ctrl.EnsureCoreWebView2Async(shared_env)
 
             self._enqueue_wv2_init_ui(prof_key, _start_init)
 
@@ -2053,6 +3937,10 @@ class WindowApi:
         _attach_and_init(wv, prof_dir)
 
         with self._split_lock:
+            tabs = self._split_tabs.setdefault(acc_id, [])
+            if not any(t.get("tab_id") == assigned_tid for t in tabs):
+                tabs.append(entry)
+            self._split_active_tab[acc_id] = assigned_tid
             self._split_views[acc_id] = entry
         return entry
 
@@ -2148,12 +4036,14 @@ class WindowApi:
 
                     if not docked or rect is None or not acc_id:
                         with self._split_lock:
-                            items = list(self._split_views.items())
-                        for oid, ent in items:
+                            all_tabs = [(oid, ent) for oid, tlist in self._split_tabs.items() for ent in tlist]
+                            active_map = dict(self._split_views)
+                        for oid, ent in all_tabs:
                             wv = ent.get("wv")
                             if wv is None:
                                 continue
-                            if self._is_bg_provision_active(oid):
+                            is_primary = active_map.get(oid) is ent
+                            if is_primary and self._is_bg_provision_active(oid):
                                 self._place_wv_behind_main(main_native, wv)
                             elif getattr(wv, "Visible", False):
                                 wv.Visible = False
@@ -2176,13 +4066,14 @@ class WindowApi:
                     target_entry = self._get_or_create_split_entry_ui(main_native, acc_id, prof_dir, pending_nav)
 
                     with self._split_lock:
-                        items = list(self._split_views.items())
-                    for oid, ent in items:
+                        all_tabs = [(oid, ent) for oid, tlist in self._split_tabs.items() for ent in tlist]
+                        active_map = dict(self._split_views)
+                    for oid, ent in all_tabs:
                         owv = ent.get("wv")
                         if owv is None:
                             continue
-                        if oid != acc_id:
-                            if self._is_bg_provision_active(oid):
+                        if ent is not target_entry:
+                            if active_map.get(oid) is ent and self._is_bg_provision_active(oid):
                                 self._place_wv_behind_main(main_native, owv)
                             elif getattr(owv, "Visible", False):
                                 owv.Visible = False
@@ -2312,11 +4203,146 @@ class WindowApi:
             return {"success": False, "error": str(exc)}
         return out
 
+    def split_browser_tabs(self, tab_action: str = "list", tab_id: str = "", url: str = "", account_id: str = "") -> dict[str, Any]:
+        if self._runtime is None:
+            return {"success": False, "error": "השרת עדיין לא מוכן"}
+        if sys.platform != "win32":
+            return {"success": False, "error": "הדפדפן המשובץ נתמך כרגע ב-Windows"}
+        acc_id, prof_dir = self._resolve_split_account(account_id or self._split_active_account_id)
+        main_native = getattr(self._window, "native", None) if self._window is not None else None
+        if main_native is None:
+            return {"success": False, "error": "החלון הראשי אינו זמין"}
+        act = str(tab_action or "list").strip().lower()
+        target_url = self._normalize_browser_url(url, default="https://www.google.com")
+
+        if act == "new_tab":
+            with self._split_lock:
+                self._split_tab_seq += 1
+                new_tid = f"t{self._split_tab_seq}"
+            try:
+                from System import Action  # type: ignore
+                def _mk() -> None:
+                    self._get_or_create_split_entry_ui(main_native, acc_id, prof_dir, target_url, tab_id=new_tid)
+                    self._sync_split_bounds(nav_url=target_url)
+                if getattr(main_native, "InvokeRequired", False):
+                    main_native.BeginInvoke(Action(_mk))
+                else:
+                    _mk()
+            except Exception as exc:
+                return {"success": False, "error": str(exc)}
+            return {"success": True, "account_id": acc_id, "active_tab_id": new_tid, "url": target_url}
+
+        if act == "switch_tab":
+            want = str(tab_id or "").strip()
+            with self._split_lock:
+                tabs = self._split_tabs.get(acc_id) or []
+                found = next((t for t in tabs if t.get("tab_id") == want), None)
+                if found is None:
+                    return {"success": False, "error": "הכרטיסייה לא נמצאה"}
+                self._split_active_tab[acc_id] = want
+                self._split_views[acc_id] = found
+            self._sync_split_bounds()
+            return {"success": True, "account_id": acc_id, "active_tab_id": want, "url": str(found.get("url") or "https://www.google.com")}
+
+        if act == "close_tab":
+            want = str(tab_id or "").strip()
+            removed_wv = None
+            remaining_count = 0
+            with self._split_lock:
+                tabs = self._split_tabs.get(acc_id) or []
+                if not tabs:
+                    return {"success": True, "account_id": acc_id, "closed_pane": True}
+                idx = next((i for i, t in enumerate(tabs) if t.get("tab_id") == want), -1)
+                if idx < 0:
+                    idx = len(tabs) - 1
+                removed = tabs.pop(idx)
+                removed_wv = removed.get("wv")
+                remaining_count = len(tabs)
+                if tabs:
+                    nxt = tabs[min(idx, len(tabs) - 1)]
+                    self._split_active_tab[acc_id] = str(nxt.get("tab_id") or "")
+                    self._split_views[acc_id] = nxt
+                else:
+                    self._split_active_tab.pop(acc_id, None)
+                    self._split_views.pop(acc_id, None)
+            if removed_wv is not None:
+                try:
+                    from System import Action  # type: ignore
+                    def _rm() -> None:
+                        try:
+                            if not getattr(main_native, "IsDisposed", False):
+                                main_native.Controls.Remove(removed_wv)
+                            if not getattr(removed_wv, "IsDisposed", False):
+                                removed_wv.Dispose()
+                        except Exception:
+                            pass
+                    if getattr(main_native, "InvokeRequired", False):
+                        main_native.BeginInvoke(Action(_rm))
+                    else:
+                        _rm()
+                except Exception:
+                    pass
+            if remaining_count == 0:
+                with self._split_lock:
+                    self._split_docked = False
+                    self._split_rect = None
+                self._sync_split_bounds()
+                return {"success": True, "account_id": acc_id, "closed_pane": True}
+            self._sync_split_bounds()
+            return {"success": True, "account_id": acc_id, "closed_pane": False, "active_tab_id": self._split_active_tab.get(acc_id, "")}
+
+        if act == "close_all":
+            removed_wvs = []
+            with self._split_lock:
+                tabs = self._split_tabs.pop(acc_id, []) or []
+                for t in tabs:
+                    if t.get("wv") is not None:
+                        removed_wvs.append(t.get("wv"))
+                self._split_active_tab.pop(acc_id, None)
+                self._split_views.pop(acc_id, None)
+                self._split_docked = False
+                self._split_rect = None
+                self._split_pending_nav_url = ""
+                self._split_auth_mode = False
+            if removed_wvs:
+                try:
+                    from System import Action  # type: ignore
+                    def _rm_all() -> None:
+                        for rwv in removed_wvs:
+                            try:
+                                if not getattr(main_native, "IsDisposed", False):
+                                    main_native.Controls.Remove(rwv)
+                                if not getattr(rwv, "IsDisposed", False):
+                                    rwv.Dispose()
+                            except Exception:
+                                pass
+                    if getattr(main_native, "InvokeRequired", False):
+                        main_native.BeginInvoke(Action(_rm_all))
+                    else:
+                        _rm_all()
+                except Exception:
+                    pass
+            self._sync_split_bounds()
+            return {"success": True, "account_id": acc_id, "closed_pane": True, "closed_all": True}
+
+        return self.split_browser_state(acc_id)
+
     def split_browser_state(self, account_id: str = "") -> dict[str, Any]:
         acc_id, _ = self._resolve_split_account(account_id or self._split_active_account_id)
         with self._split_lock:
             entry = self._split_views.get(acc_id)
+            tabs_raw = list(self._split_tabs.get(acc_id) or [])
+            active_tid = str(self._split_active_tab.get(acc_id) or (entry.get("tab_id") if entry else "") or "")
             docked = self._split_docked
+        tabs_out = [
+            {
+                "tab_id": str(t.get("tab_id") or ""),
+                "url": str(t.get("url") or "https://www.google.com"),
+                "title": str(t.get("title") or ""),
+                "active": str(t.get("tab_id") or "") == active_tid,
+            }
+            for t in tabs_raw
+        ]
         if entry is None:
             return {
                 "success": True,
@@ -2328,6 +4354,8 @@ class WindowApi:
                 "title": "",
                 "can_go_back": False,
                 "can_go_forward": False,
+                "active_tab_id": active_tid,
+                "tabs": tabs_out,
                 "cloud_auth_done_seq": self._cloud_auth_done_seq,
             }
         return {
@@ -2340,6 +4368,8 @@ class WindowApi:
             "title": str(entry.get("title") or ""),
             "can_go_back": bool(entry.get("can_back")),
             "can_go_forward": bool(entry.get("can_forward")),
+            "active_tab_id": active_tid,
+            "tabs": tabs_out,
             "cloud_auth_done_seq": self._cloud_auth_done_seq,
         }
 
@@ -3502,15 +5532,23 @@ class WindowApi:
         allowed_studio_url: str,
         translate_thoughts: bool = True,
         dark_theme: bool = False,
+        voice_config: dict[str, Any] | None = None,
     ) -> str:
         app_id_json = json.dumps(cls._extract_app_id(allowed_studio_url))
         tr_init_json = json.dumps(bool(translate_thoughts))
         dark_init_json = json.dumps(bool(dark_theme))
+        vc = voice_config if isinstance(voice_config, dict) else {}
+        voice_init_json = json.dumps({
+            "enabled": bool(vc.get("enabled", True)),
+            "key": str(vc.get("key") or "ctrl_double"),
+            "delay_ms": max(500, min(4000, int(vc.get("delay_ms") or 1500))),
+        })
         script = r"""
 (() => {
   window.__GC_ALLOWED_APP_ID__ = window.__GC_ALLOWED_APP_ID__ || __GC_APP_ID_JSON__;
   window.__GC_TR_THOUGHTS__ = __GC_TR_INIT__;
   window.__GC_DARK_THEME__ = __GC_DARK_INIT__;
+  window.__GC_VOICE_CFG__ = __GC_VOICE_INIT__;
 
   const applyChatDarkTheme = (isDark) => {
     window.__GC_DARK_THEME__ = Boolean(isDark);
@@ -3528,8 +5566,332 @@ class WindowApi:
   };
   window.__gcSetChatTheme = applyChatDarkTheme;
 
+  try {
+    if (!window.__GC_VIS_PATCHED__) {
+      window.__GC_VIS_PATCHED__ = true;
+      try { Object.defineProperty(document, "hidden", { configurable: true, get: () => false }); } catch (_) {}
+      try { Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" }); } catch (_) {}
+      try { Object.defineProperty(document, "webkitHidden", { configurable: true, get: () => false }); } catch (_) {}
+      try { Object.defineProperty(document, "webkitVisibilityState", { configurable: true, get: () => "visible" }); } catch (_) {}
+      document.addEventListener("visibilitychange", (ev) => {
+        if (window.__GC_VOICE_REC_ACTIVE__) {
+          try { ev.stopImmediatePropagation(); } catch (_) {}
+        }
+      }, true);
+    }
+  } catch (_) {}
+
+  window.__gcSetVoiceHotkeyConfig = (cfg) => {
+    if (!cfg || typeof cfg !== "object") return;
+    window.__GC_VOICE_CFG__ = {
+      enabled: cfg.enabled !== false,
+      key: String(cfg.key || "ctrl_double"),
+      delay_ms: Math.max(500, Math.min(4000, Number(cfg.delay_ms) || 1500)),
+    };
+  };
+
+  const _matchesVoiceKey = (e, spec) => {
+    const k = String(e.key || "");
+    const code = String(e.code || "");
+    if (spec === "ctrl_double") return k === "Control" && !e.shiftKey && !e.altKey && !e.metaKey;
+    if (spec === "shift_double") return k === "Shift" && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (spec === "alt_double") return k === "Alt" && !e.ctrlKey && !e.shiftKey && !e.metaKey;
+    if (spec === "enter_double") return (k === "Enter" || code === "Enter" || code === "NumpadEnter") && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
+    if (spec === "capslock_double") return (k === "CapsLock" || code === "CapsLock") && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (spec === "f8_double") return (k === "F8" || code === "F8") && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (spec === "f9_double") return (k === "F9" || code === "F9") && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (spec === "pause_double") return (k === "Pause" || code === "Pause") && !e.ctrlKey && !e.altKey && !e.metaKey;
+    if (spec.startsWith("code:")) {
+      const target = spec.slice(5);
+      if (target === "Enter" || target === "NumpadEnter") {
+        return (k === "Enter" || code === "Enter" || code === "NumpadEnter") && !e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey;
+      }
+      return (code === target || k.toLowerCase() === target.toLowerCase()) && !e.ctrlKey && !e.altKey && !e.metaKey;
+    }
+    return false;
+  };
+
+  window.__gcTriggerVoiceDictation = (delayOverrideMs) => {
+    if (window.__GC_VOICE_BUSY__) return false;
+    window.__GC_VOICE_BUSY__ = true;
+    try {
+      const cfg = window.__GC_VOICE_CFG__ || {};
+      const delayMs = Math.max(500, Math.min(4000, Number(delayOverrideMs || cfg.delay_ms) || 1500));
+      const postStatus = (st, extra) => {
+        try {
+          if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+            window.chrome.webview.postMessage(JSON.stringify({ type: "gc_voice_status", state: st, delay_ms: delayMs, ...(extra || {}) }));
+          }
+        } catch (_) {}
+      };
+      const isVisibleBtn = (b) => {
+        if (!b || !b.getBoundingClientRect) return false;
+        const cs = getComputedStyle(b);
+        if (cs.display === "none" || cs.visibility === "hidden" || parseFloat(cs.opacity || "1") <= 0) return false;
+        const r = b.getBoundingClientRect();
+        if (r.width >= 12 && r.height >= 12) return true;
+        return (document.documentElement && document.documentElement.clientWidth < 50);
+      };
+      const btnMetaText = (b) => {
+        if (!b) return "";
+        return (
+          (b.getAttribute("aria-label") || "") + " " +
+          (b.getAttribute("mattooltip") || "") + " " +
+          (b.getAttribute("ng-reflect-message") || "") + " " +
+          (b.getAttribute("data-tooltip") || "") + " " +
+          (b.getAttribute("title") || "") + " " +
+          (b.getAttribute("data-test-id") || "") + " " +
+          (b.getAttribute("data-testid") || "") + " " +
+          (b.innerText || b.textContent || "")
+        ).toLowerCase();
+      };
+      const qAll = (sc, sel) => {
+        if (!sc || !sc.querySelectorAll) return [];
+        try { return Array.from(sc.querySelectorAll(sel)); } catch (_) { return []; }
+      };
+      const getComposer = () => {
+        const tas = qAll(document, "ms-code-assistant-composer textarea, ms-code-assistant-chat textarea, textarea");
+        const ta = tas.find((t) => { const r = t.getBoundingClientRect(); return r.width > 20 && r.height > 10; }) || tas[0] || null;
+        const ces = !ta ? qAll(document, "[contenteditable='true'][role='textbox'], ms-code-assistant-composer [contenteditable='true']") : [];
+        const ce = !ta ? (ces.find((c) => { const r = c.getBoundingClientRect(); return r.width > 20 && r.height > 10; }) || ces[0] || null) : null;
+        const el = ta || ce;
+        let root = (el && el.closest("ms-code-assistant-composer, ms-prompt-composer, ms-composer, form")) || null;
+        if (!root && el) {
+          let cur = el.parentElement;
+          let fallback = null;
+          for (let i = 0; i < 8 && cur && cur !== document.body; i++) {
+            const r = cur.getBoundingClientRect();
+            const btns = cur.querySelectorAll("button, [role='button']");
+            if (r.height > 40 && r.height < 420 && btns.length >= 2) {
+              root = cur;
+              if (Array.from(btns).slice(0, 20).some((b) => /mic|voice|dictat|record|send|arrow_upward|default/.test(btnMetaText(b)))) break;
+            } else if (!fallback && r.height > 40 && r.height < 420 && btns.length >= 1) {
+              fallback = cur;
+            }
+            if (r.height >= 420) break;
+            cur = cur.parentElement;
+          }
+          if (!root) root = fallback || (el.closest(".input-container, .bottom-container") || el.parentElement);
+        }
+        if (!root) {
+          const stt = document.querySelector("ms-stt-button, button[aria-label='Voice input' i], button[aria-label*='voice' i], button[aria-label*='mic' i]");
+          root = (stt && stt.closest("ms-code-assistant-composer, .input-container, .bottom-container")) || null;
+        }
+        return { el, ta, ce, root };
+      };
+      const MIC_FAST_SEL = "ms-stt-button button, button[aria-label='Voice input' i], button[aria-label*='voice' i], button[aria-label*='mic' i], button[aria-label*='dictat' i], button[aria-label*='speech' i], button[aria-label*='record' i], button[aria-label*='הקלט'], button[aria-label*='מיקרופון'], [role='button'][aria-label*='voice' i], [role='button'][aria-label*='mic' i]";
+      const findMicBtn = (root, el) => {
+        const scopes = [];
+        if (root) scopes.push(root);
+        const outer = el && el.closest ? el.closest("ms-code-assistant-composer, ms-code-assistant-chat, form") : null;
+        if (outer && !scopes.includes(outer)) scopes.push(outer);
+        scopes.push(document);
+        for (const sc of scopes) {
+          const fast = qAll(sc, MIC_FAST_SEL).filter((b) => isVisibleBtn(b) && !b.closest("header, nav, [role='navigation'], .history-list"));
+          if (fast.length) {
+            const sttPref = fast.find((b) => b.closest("ms-stt-button") || (b.getAttribute("aria-label") || "").toLowerCase() === "voice input");
+            if (sttPref) return sttPref;
+            return fast[0];
+          }
+          if (sc !== document) {
+            const localBtns = qAll(sc, "button, [role='button']").slice(0, 40).filter(isVisibleBtn);
+            const match = localBtns.find((b) => !b.closest("header, nav, .history-list") && /mic|voice|dictat|record|הקלט|מיקרופון|speech/.test(btnMetaText(b)));
+            if (match) return match;
+          }
+        }
+        return null;
+      };
+      const isMicDomActive = (micBtn) => {
+        if (!micBtn) return false;
+        const sttHost = micBtn.closest("ms-stt-button");
+        const cls = (String(micBtn.className || "") + " " + String(sttHost ? sttHost.className : "")).toLowerCase();
+        const pressed = (micBtn.getAttribute("aria-pressed") || "").toLowerCase() === "true" || (micBtn.getAttribute("aria-selected") || "").toLowerCase() === "true" || (micBtn.getAttribute("data-active") || "").toLowerCase() === "true";
+        const al = btnMetaText(micBtn);
+        const txt = (micBtn.innerText || "").toLowerCase();
+        return pressed || /active|recording|listening|puls/.test(cls) || /stop|listening|recording|עצור|הפסק/.test(al) || txt.includes("mic_off") || txt.includes("graphic_eq") || txt.includes("stop");
+      };
+      const SEND_FAST_SEL = "button.send-button:not(.running), ms-run-button button:not(.running), [data-test-id='send-message-button']";
+      const findSendBtn = (root, el, micBtn) => {
+        const scopes = [];
+        if (root) scopes.push(root);
+        if (micBtn && micBtn.parentElement && !scopes.includes(micBtn.parentElement)) scopes.push(micBtn.parentElement);
+        const outer = el && el.closest ? el.closest("ms-code-assistant-composer, ms-code-assistant-chat, form") : null;
+        if (outer && !scopes.includes(outer)) scopes.push(outer);
+        scopes.push(document);
+        for (const sc of scopes) {
+          const exact = qAll(sc, SEND_FAST_SEL).find((b) => isVisibleBtn(b) && !b.disabled && b.getAttribute("aria-disabled") !== "true");
+          if (exact) return exact;
+          if (sc !== document) {
+            const btns = qAll(sc, "button, [role='button']").slice(0, 40).filter((b) => {
+              if (b === micBtn) return false;
+              if (b.closest("header, nav, ms-add-media-menu, ms-mode-selector, ms-stt-button, [class*='bug'], [class*='feedback']")) return false;
+              if (!isVisibleBtn(b) || b.disabled || b.getAttribute("aria-disabled") === "true" || b.classList.contains("running")) return false;
+              const meta = btnMetaText(b);
+              if (/stop|cancel|bug|feedback|mic|voice|dictat|attach|add|default/.test(meta)) return false;
+              return true;
+            });
+            const explicit = btns.find((b) => /arrow_upward|send|run|שלח|submit/.test(btnMetaText(b)) || b.getAttribute("type") === "submit");
+            if (explicit) return explicit;
+            if (micBtn) {
+              const mr = micBtn.getBoundingClientRect();
+              const sib = btns.find((b) => {
+                const r = b.getBoundingClientRect();
+                return Math.abs(r.top - mr.top) < 28 && r.left >= mr.right - 6 && r.left <= mr.right + 72;
+              });
+              if (sib) return sib;
+            }
+          }
+        }
+        return null;
+      };
+
+      const comp = getComposer();
+      const micBtn = findMicBtn(comp.root, comp.el);
+      if (!micBtn) {
+        postStatus("no_mic");
+        return false;
+      }
+      const currentlyActive = isMicDomActive(micBtn) || Boolean(window.__GC_VOICE_REC_ACTIVE__);
+      if (window.__GC_VOICE_SEND_TIMER__) {
+        clearTimeout(window.__GC_VOICE_SEND_TIMER__);
+        window.__GC_VOICE_SEND_TIMER__ = null;
+      }
+      if (!currentlyActive) {
+        window.__GC_VOICE_REC_ACTIVE__ = true;
+        micBtn.click();
+        postStatus("started");
+        return true;
+      }
+      window.__GC_VOICE_REC_ACTIVE__ = false;
+      micBtn.click();
+      postStatus("stopping");
+      window.__GC_VOICE_SEND_TIMER__ = setTimeout(() => {
+        window.__GC_VOICE_SEND_TIMER__ = null;
+        const latest = getComposer();
+        const readComposerText = () => {
+          const inp = latest.ta || latest.ce || latest.el;
+          if (!inp) return "";
+          const v = (inp.tagName === "TEXTAREA" || inp.tagName === "INPUT") ? inp.value : (inp.innerText || inp.textContent || "");
+          return String(v || "").replace(/\u200b/g, "").trim();
+        };
+        let tries = 0;
+        const trySend = () => {
+          tries += 1;
+          const txt = readComposerText();
+          const btn = findSendBtn(latest.root, latest.el, findMicBtn(latest.root, latest.el));
+          if (btn && txt) {
+            btn.click();
+            postStatus("sent");
+            return;
+          }
+          if (tries < 10) {
+            setTimeout(trySend, 130);
+            return;
+          }
+          if (!txt) {
+            postStatus("empty");
+            return;
+          }
+          if (btn) {
+            btn.click();
+            postStatus("sent");
+          } else if (latest.el) {
+            latest.el.focus();
+            latest.el.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true }));
+            latest.el.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+            postStatus("sent");
+          }
+        };
+        trySend();
+      }, delayMs);
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      window.__GC_VOICE_BUSY__ = false;
+    }
+  };
+
   if (!window.__GC_LOCKS_INSTALLED__) {
     window.__GC_LOCKS_INSTALLED__ = true;
+    let _vCand = null;
+    let _vLastTapUp = 0;
+    let _vLastFire = 0;
+    const _vReset = () => { _vCand = null; _vLastTapUp = 0; };
+    window.addEventListener("blur", _vReset, true);
+    document.addEventListener("visibilitychange", () => { if (document.hidden) _vReset(); }, true);
+    document.addEventListener("click", (ev) => {
+      try {
+        if (!ev.isTrusted) return;
+        const t = ev.target;
+        const clickedMic = t && t.closest ? t.closest("ms-stt-button button, button[aria-label*='voice' i], button[aria-label*='mic' i], button[aria-label*='dictat' i], [role='button'][aria-label*='voice' i]") : null;
+        if (clickedMic) {
+          setTimeout(() => {
+            const al = ((clickedMic.getAttribute("aria-label") || "") + " " + (clickedMic.innerText || "")).toLowerCase();
+            const pressed = (clickedMic.getAttribute("aria-pressed") || "").toLowerCase() === "true";
+            window.__GC_VOICE_REC_ACTIVE__ = pressed || /active|recording|listening|puls/.test(String(clickedMic.className || "").toLowerCase()) || /stop|mic_off|graphic_eq/.test(al);
+          }, 120);
+        } else if (t && t.closest && t.closest("button.send-button, ms-run-button button, [data-test-id='send-message-button']")) {
+          window.__GC_VOICE_REC_ACTIVE__ = false;
+          if (window.__GC_VOICE_SEND_TIMER__) { clearTimeout(window.__GC_VOICE_SEND_TIMER__); window.__GC_VOICE_SEND_TIMER__ = null; }
+        }
+      } catch (_) {}
+    }, true);
+    window.addEventListener("keydown", (ev) => {
+      try {
+        if (!ev.isTrusted) return;
+        const cfg = window.__GC_VOICE_CFG__ || {};
+        if (!cfg.enabled) { _vReset(); return; }
+        if (ev.repeat || ev.isComposing) return;
+        const spec = String(cfg.key || "ctrl_double");
+        const now = Date.now();
+        if (_matchesVoiceKey(ev, spec)) {
+          if ((spec === "enter_double" || spec === "code:Enter" || spec === "code:NumpadEnter") && window.__GC_VOICE_REC_ACTIVE__) {
+            ev.preventDefault();
+            ev.stopPropagation();
+          }
+          _vCand = { downAt: now, tainted: false };
+        } else {
+          if (_vCand) _vCand.tainted = true;
+          _vLastTapUp = 0;
+        }
+      } catch (_) {}
+    }, true);
+    window.addEventListener("keyup", (ev) => {
+      try {
+        if (!ev.isTrusted) return;
+        const cfg = window.__GC_VOICE_CFG__ || {};
+        if (!cfg.enabled) { _vReset(); return; }
+        if (!_vCand) return;
+        const spec = String(cfg.key || "ctrl_double");
+        const now = Date.now();
+        const keyMatch = (spec === "ctrl_double" && ev.key === "Control")
+          || (spec === "shift_double" && ev.key === "Shift")
+          || (spec === "alt_double" && ev.key === "Alt")
+          || (spec === "enter_double" && (ev.key === "Enter" || ev.code === "Enter" || ev.code === "NumpadEnter"))
+          || _matchesVoiceKey(ev, spec);
+        if (!keyMatch) return;
+        if ((spec === "enter_double" || spec === "code:Enter" || spec === "code:NumpadEnter") && window.__GC_VOICE_REC_ACTIVE__) {
+          ev.preventDefault();
+          ev.stopPropagation();
+        }
+        if (!_vCand.tainted && (now - _vCand.downAt) <= 420) {
+          if (_vLastTapUp && (now - _vLastTapUp) >= 40 && (now - _vLastTapUp) <= 480 && (now - _vLastFire) >= 650) {
+            _vLastTapUp = 0;
+            _vLastFire = now;
+            _vCand = null;
+            if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+              window.chrome.webview.postMessage(JSON.stringify({ type: "gc_voice_hotkey" }));
+            }
+          } else {
+            _vLastTapUp = now;
+            _vCand = null;
+          }
+        } else {
+          _vReset();
+        }
+      } catch (_) {}
+    }, true);
     // 1. Block popups (keep right-click copy/paste context menu enabled)
     try { window.open = function () { return null; }; } catch (_) {}
 
@@ -3802,10 +6164,21 @@ class WindowApi:
     }
     ms-code-assistant-chat textarea::placeholder,
     ms-code-assistant-composer textarea::placeholder,
-    textarea[data-gc-ph="1"]::placeholder {
+    textarea[data-gc-ph="1"]::placeholder,
+    [data-gc-ph="1"][data-gc-empty="1"][data-placeholder]::before,
+    [data-gc-ph="1"][data-gc-empty="1"] [data-placeholder]::before,
+    [data-gc-ph="1"][data-gc-empty="1"] .is-editor-empty::before,
+    [data-gc-ph="1"][data-gc-empty="1"] .is-empty::before {
       direction: rtl !important;
       text-align: right !important;
       unicode-bidi: plaintext !important;
+    }
+    [data-gc-ph="1"][data-gc-empty="1"][data-placeholder]::before,
+    [data-gc-ph="1"][data-gc-empty="1"] [data-placeholder]::before,
+    [data-gc-ph="1"][data-gc-empty="1"] .is-editor-empty::before,
+    [data-gc-ph="1"][data-gc-empty="1"] .is-empty::before {
+      content: "הרץ משימות, הגדר טריגרים, בקש כל פעולה" !important;
+      float: right !important;
     }
     ms-code-assistant-chat ms-console-turn ul,
     ms-code-assistant-chat ms-console-turn ol,
@@ -4135,56 +6508,90 @@ class WindowApi:
   };
 
   const TURN_EXCLUDE_SEL = ".turn, ms-chat-turn, ms-console-turn, ms-expandable-turn, .turn-container, ms-console-assistant-response, ms-thought-chunk, mat-expansion-panel, ms-text-chunk, ms-console-step-plan, [class*=\"thought\"], [class*=\"thinking\"]";
-  const COMPOSER_SAFE_SEL = "textarea, [contenteditable=\"true\"], ms-stt-button, ms-add-media-menu, [data-test-id=\"send-message-button\"]";
+  const COMPOSER_INPUT_SEL = "ms-code-assistant-composer textarea, ms-code-assistant-chat textarea, textarea[placeholder*='Make changes' i], textarea[placeholder*='Describe' i], textarea[placeholder*='Ask' i], [contenteditable='true'], [contenteditable='plaintext-only'], [contenteditable=''], [role='textbox']";
+  const COMPOSER_SAFE_SEL = "textarea, [contenteditable], [role=\"textbox\"], ms-stt-button, ms-add-media-menu, [data-test-id=\"send-message-button\"], ms-model-selector, [data-test-id*=\"model\"], button[aria-label*=\"model\" i], mat-select";
+  const findComposerInput = (rootEl) => {
+    const scope = rootEl || document;
+    const list = Array.from(scope.querySelectorAll(COMPOSER_INPUT_SEL));
+    for (const el of list) {
+      if (!el || el === document.body || el.closest(TURN_EXCLUDE_SEL) || el.closest(".header") || el.closest("[data-gc-welcome='1']")) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width > 40 && r.height > 10) return el;
+    }
+    return null;
+  };
 
   const hideComposerSuggestions = () => {
     document.querySelectorAll(
-      "ms-suggested-prompts, ms-suggestion-chips, ms-prompt-suggestions, ms-composer-suggestions, ms-code-assistant-composer [class*=\"suggestion\"], ms-code-assistant-composer [class*=\"suggested\"]"
+      "ms-suggested-prompts, ms-suggestion-chips, ms-prompt-suggestions, ms-composer-suggestions, [aria-label=\"Suggestions\"], [aria-label=\"Add AI features\"], ms-code-assistant-composer [class*=\"suggestion\"], ms-code-assistant-composer [class*=\"suggested\"], ms-code-assistant-chat [class*=\"suggestion-chip\"], ms-code-assistant-chat [class*=\"prompt-chip\"], ms-code-assistant-chat [class*=\"prompt-suggestions\"]"
     ).forEach((el) => {
       if (!el.closest("[data-gc-welcome=\"1\"]") && !el.closest(TURN_EXCLUDE_SEL) && !el.querySelector(COMPOSER_SAFE_SEL)) {
         el.classList.add("gc-hide-el");
       }
     });
 
-    const ta = document.querySelector("ms-code-assistant-chat textarea");
+    const ta = findComposerInput(document);
     if (!ta) return;
     const taRect = ta.getBoundingClientRect();
     if (taRect.width <= 0) return;
 
-    const btns = Array.from(document.querySelectorAll("ms-code-assistant-chat button"));
+    const btnScope = document.querySelector("ms-code-assistant-chat, ms-console-embed .console-left-panel") || document;
+    const btns = Array.from(btnScope.querySelectorAll("button, [role=\"button\"]"));
     for (const btn of btns) {
       if (btn.classList.contains("gc-hide-el")) continue;
-      if (btn.closest("[data-gc-welcome=\"1\"]")) continue;
-      if (btn.closest(TURN_EXCLUDE_SEL)) continue;
+      if (btn.closest("[data-gc-welcome=\"1\"]") || btn.closest("[data-gc-welcome-host=\"1\"]")) continue;
+      if (btn.closest(TURN_EXCLUDE_SEL) || btn.closest(".header")) continue;
+      if (btn.matches(COMPOSER_SAFE_SEL) || btn.closest("ms-model-selector, ms-add-media-menu, ms-stt-button")) continue;
       const r = btn.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
-      if (r.bottom > taRect.top + 8 || r.top < taRect.top - 150) continue;
+      if (r.bottom > taRect.top + 8 || r.top < taRect.top - 180) continue;
 
       const txt = cleanNormTab(btn.innerText);
+      const aria = cleanNormTab(btn.getAttribute("aria-label") || btn.getAttribute("mattooltip") || "");
       const ic = Array.from(btn.querySelectorAll("mat-icon, .material-icons, .material-symbols-outlined"))
         .map((i) => cleanNormTab(i.innerText))
         .join(" ");
       const isSuggestionBtn = (
         txt.includes("ai features") ||
+        txt.includes("grill me") ||
         txt.startsWith("add ") ||
         txt.startsWith("animate ") ||
+        txt.startsWith("הוסף ") ||
+        txt.startsWith("הוספת ") ||
+        txt.includes("תכונות ai") ||
         ic.includes("lightbulb") ||
-        ic.includes("tips_and_updates")
+        ic.includes("tips_and_updates") ||
+        aria.includes("suggest") ||
+        aria.includes("dismiss") ||
+        aria.includes("close suggestions")
       );
       if (!isSuggestionBtn) continue;
 
       let row = btn.parentElement;
-      for (let d = 0; d < 4 && row && row.parentElement; d++) {
+      for (let d = 0; d < 6 && row && row.parentElement; d++) {
         const p = row.parentElement;
-        if (p.querySelector(COMPOSER_SAFE_SEL) || p.closest(TURN_EXCLUDE_SEL)) break;
+        if (p.querySelector(COMPOSER_SAFE_SEL) || p.closest(TURN_EXCLUDE_SEL) || p.querySelector(".header")) break;
         const pr = p.getBoundingClientRect();
-        if (pr.height > 85 || pr.bottom > taRect.top + 6) break;
+        if (pr.height > 96 || pr.bottom > taRect.top + 8 || pr.top < taRect.top - 190) break;
         row = p;
       }
+      const pillCy = r.top + r.height / 2;
       if (row && !row.querySelector(COMPOSER_SAFE_SEL) && !row.closest(TURN_EXCLUDE_SEL)) {
         row.classList.add("gc-hide-el");
       } else {
         btn.classList.add("gc-hide-el");
+      }
+      for (const sib of btns) {
+        if (sib === btn || sib.classList.contains("gc-hide-el")) continue;
+        if (sib.closest("[data-gc-welcome='1']") || sib.closest("[data-gc-welcome-host='1']")) continue;
+        if (sib.closest(TURN_EXCLUDE_SEL) || sib.closest(".header")) continue;
+        if (sib.matches(COMPOSER_SAFE_SEL) || sib.closest("ms-model-selector, ms-add-media-menu, ms-stt-button")) continue;
+        const sr = sib.getBoundingClientRect();
+        if (sr.width <= 0 || sr.height <= 0 || sr.bottom > taRect.top + 8) continue;
+        const sibCy = sr.top + sr.height / 2;
+        if (Math.abs(sibCy - pillCy) <= 18) {
+          sib.classList.add("gc-hide-el");
+        }
       }
     }
   };
@@ -4438,6 +6845,18 @@ class WindowApi:
   };
 
   const GC_CHAT_PLACEHOLDER = "הרץ משימות, הגדר טריגרים, בקש כל פעולה";
+  const isEnPlaceholderText = (s) => {
+    const t = cleanNormTab(s);
+    if (!t || t.length > 140) return false;
+    return (
+      t.includes("make changes") ||
+      t.includes("add new features") ||
+      t.includes("ask for anything") ||
+      t.includes("describe the app") ||
+      t.includes("what do you want to build")
+    );
+  };
+
   const applyCustomPlaceholder = () => {
     try {
       const tas = document.querySelectorAll(
@@ -4451,24 +6870,60 @@ class WindowApi:
           ta.placeholder = GC_CHAT_PLACEHOLDER;
           ta.setAttribute("placeholder", GC_CHAT_PLACEHOLDER);
         }
-        if (!ta.value) {
-          if (ta.style.direction !== "rtl") ta.style.direction = "rtl";
-          if (ta.style.textAlign !== "right") ta.style.textAlign = "right";
-        } else {
-          if (ta.style.direction) ta.style.direction = "";
-          if (ta.style.textAlign) ta.style.textAlign = "";
-        }
+        if (ta.style.direction) ta.style.direction = "";
+        if (ta.style.textAlign) ta.style.textAlign = "";
       }
-      const eds = document.querySelectorAll("[contenteditable=\x27true\x27][role=\x27textbox\x27]");
+      const eds = document.querySelectorAll(
+        "[contenteditable=\x27true\x27], [contenteditable=\x27plaintext-only\x27], [contenteditable=\x27\x27], [role=\x27textbox\x27]"
+      );
       for (const ed of eds) {
-        if (!ed) continue;
-        if (ed.hasAttribute("data-placeholder") && ed.getAttribute("data-placeholder") !== GC_CHAT_PLACEHOLDER) {
-          ed.setAttribute("data-placeholder", GC_CHAT_PLACEHOLDER);
+        if (!ed || ed === document.body || ed.closest(TURN_EXCLUDE_SEL) || ed.closest(".header") || ed.closest("[data-gc-welcome=\x271\x27]")) continue;
+        const edRect = ed.getBoundingClientRect();
+        if (edRect.width <= 40 || edRect.height <= 10) continue;
+        ed.setAttribute("data-gc-ph", "1");
+        const rawTxt = (ed.innerText || ed.textContent || "").replace(/\u200b/g, "").trim();
+        const isEmpty = !rawTxt || isEnPlaceholderText(rawTxt);
+        ed.setAttribute("data-gc-empty", isEmpty ? "1" : "0");
+        if (ed.style.direction) ed.style.direction = "";
+        if (ed.style.textAlign) ed.style.textAlign = "";
+        const phNodes = [ed, ...Array.from(ed.querySelectorAll("[data-placeholder], [aria-placeholder]"))];
+        for (const node of phNodes) {
+          if (node.hasAttribute("data-placeholder") && node.getAttribute("data-placeholder") !== GC_CHAT_PLACEHOLDER) {
+            node.setAttribute("data-placeholder", GC_CHAT_PLACEHOLDER);
+          }
+          if (node.hasAttribute("aria-placeholder") && node.getAttribute("aria-placeholder") !== GC_CHAT_PLACEHOLDER) {
+            node.setAttribute("aria-placeholder", GC_CHAT_PLACEHOLDER);
+          }
         }
-        if (ed.hasAttribute("aria-placeholder") && ed.getAttribute("aria-placeholder") !== GC_CHAT_PLACEHOLDER) {
-          ed.setAttribute("aria-placeholder", GC_CHAT_PLACEHOLDER);
+        if (ed.hasAttribute("placeholder") && ed.getAttribute("placeholder") !== GC_CHAT_PLACEHOLDER) {
+          ed.setAttribute("placeholder", GC_CHAT_PLACEHOLDER);
+        }
+        if (ed.hasAttribute("aria-label") && isEnPlaceholderText(ed.getAttribute("aria-label"))) {
+          ed.setAttribute("aria-label", GC_CHAT_PLACEHOLDER);
+        }
+        const compBox = ed.closest("ms-code-assistant-composer") || ed.parentElement;
+        if (compBox) {
+          for (const phEl of Array.from(compBox.querySelectorAll("span, div, p"))) {
+            if (phEl === ed || ed.contains(phEl) || phEl.contains(ed)) continue;
+            if (phEl.closest(TURN_EXCLUDE_SEL) || phEl.closest("button")) continue;
+            if (phEl.children.length > 0) continue;
+            if (isEnPlaceholderText(phEl.textContent || "")) {
+              phEl.textContent = GC_CHAT_PLACEHOLDER;
+              phEl.style.direction = "rtl";
+              phEl.style.textAlign = "right";
+            }
+          }
         }
       }
+      document.querySelectorAll("ms-code-assistant-composer [data-placeholder], ms-code-assistant-composer [aria-placeholder], ms-code-assistant-chat [data-placeholder], ms-code-assistant-chat [aria-placeholder]").forEach((node) => {
+        if (node.closest(TURN_EXCLUDE_SEL) || node.closest(".header")) return;
+        if (node.hasAttribute("data-placeholder") && node.getAttribute("data-placeholder") !== GC_CHAT_PLACEHOLDER) {
+          node.setAttribute("data-placeholder", GC_CHAT_PLACEHOLDER);
+        }
+        if (node.hasAttribute("aria-placeholder") && node.getAttribute("aria-placeholder") !== GC_CHAT_PLACEHOLDER) {
+          node.setAttribute("aria-placeholder", GC_CHAT_PLACEHOLDER);
+        }
+      });
     } catch (_) {}
   };
 
@@ -4509,10 +6964,11 @@ class WindowApi:
 
   const fillComposerPrompt = (promptText) => {
     try {
-      const ta = document.querySelector(
+      const found = findComposerInput(document);
+      const ta = found && found.tagName === "TEXTAREA" ? found : document.querySelector(
         "ms-code-assistant-composer textarea, ms-code-assistant-chat textarea, textarea[data-gc-ph=\x271\x27], textarea"
       );
-      const ce = !ta ? document.querySelector("[contenteditable=\x27true\x27][role=\x27textbox\x27]") : null;
+      const ce = !ta ? (found || document.querySelector("[contenteditable=\x27true\x27], [contenteditable=\x27plaintext-only\x27], [role=\x27textbox\x27]")) : null;
       const el = ta || ce;
       if (!el) return;
       el.focus();
@@ -4530,8 +6986,24 @@ class WindowApi:
           ta.setSelectionRange(promptText.length, promptText.length);
         } catch (_) {}
       } else if (ce) {
-        ce.textContent = promptText;
-        ce.dispatchEvent(new InputEvent("input", { bubbles: true, data: promptText, inputType: "insertText" }));
+        ce.style.direction = "";
+        ce.style.textAlign = "";
+        ce.setAttribute("data-gc-empty", "0");
+        let inserted = false;
+        try {
+          const sel = window.getSelection();
+          const range = document.createRange();
+          range.selectNodeContents(ce);
+          sel.removeAllRanges();
+          sel.addRange(range);
+          if (document.execCommand) {
+            inserted = document.execCommand("insertText", false, promptText);
+          }
+        } catch (_) {}
+        if (!inserted) {
+          ce.textContent = promptText;
+          ce.dispatchEvent(new InputEvent("input", { bubbles: true, data: promptText, inputType: "insertText" }));
+        }
       }
       try { applyCustomPlaceholder(); } catch (_) {}
     } catch (_) {}
@@ -4608,16 +7080,20 @@ class WindowApi:
   };
 
   const setupNewChatWelcome = () => {
-    const chatRoot = document.querySelector("ms-code-assistant-chat");
+    const chatRoot = document.querySelector("ms-code-assistant-chat") || document.querySelector("ms-console-embed .console-left-panel") || document.body;
     if (!chatRoot) {
       const stray = document.getElementById("gc-newchat-welcome");
       if (stray) stray.remove();
       return;
     }
 
-    const hasTurns = Boolean(chatRoot.querySelector(
-      "ms-console-turn, ms-chat-turn, .turn-container .turn, .chat-turn-container, .user-prompt-container, .model-prompt-container, ms-console-assistant-response, [data-turn-role], [data-message-author-role]"
+    const turnEls = Array.from(chatRoot.querySelectorAll(
+      "ms-console-turn, ms-chat-turn, .turn-container .turn, .user-prompt-container, .model-prompt-container, ms-console-assistant-response, [data-turn-role], [data-message-author-role]"
     ));
+    const hasTurns = turnEls.some((el) => {
+      const r = el.getBoundingClientRect();
+      return r.height > 8 && (el.innerText || "").trim().length > 0;
+    });
 
     if (hasTurns) {
       const existing = document.getElementById("gc-newchat-welcome");
@@ -4627,7 +7103,7 @@ class WindowApi:
       return;
     }
 
-    const ta = chatRoot.querySelector("textarea, [contenteditable=\x27true\x27][role=\x27textbox\x27]");
+    const ta = findComposerInput(chatRoot);
     if (!ta) return;
     const taRect = ta.getBoundingClientRect();
     if (taRect.width <= 0) return;
@@ -4680,7 +7156,7 @@ class WindowApi:
     }
 
     let welcomeBox = null;
-    const zeroState = chatRoot.querySelector(".zero-state");
+    const zeroState = chatRoot.querySelector(".zero-state, [class*=\"zero-state\"], [class*=\"empty-state\"]");
     if (zeroState && isSafeCandidate(zeroState) && !zeroState.querySelector(".header")) {
       welcomeBox = zeroState;
     }
@@ -4691,7 +7167,7 @@ class WindowApi:
         if (!isSafeCandidate(el)) continue;
         const t = cleanNormTab(el.innerText);
         if (!t || t.length > 260) continue;
-        if (t.includes("add new features") || t.includes("easily modify") || t.includes("suggestions below")) {
+        if (t.includes("add new features") || t.includes("easily modify") || t.includes("modify this app") || t.includes("with a prompt") || t.includes("suggestions below")) {
           headingEl = el;
         }
       }
@@ -4701,7 +7177,7 @@ class WindowApi:
       let cur = anchor.parentElement;
       for (let d = 0; d < 5 && cur && cur !== chatRoot && cur.tagName !== "MS-CODE-ASSISTANT-CHAT"; d++) {
         if (cur.classList.contains("chat-stage") || cur.classList.contains("container") || cur.classList.contains("output-container")) break;
-        if (cur.querySelector(".header, ms-code-assistant-composer, textarea, [contenteditable=\x27true\x27][role=\x27textbox\x27]")) break;
+        if (cur.querySelector(".header, ms-code-assistant-composer, " + COMPOSER_SAFE_SEL)) break;
         if (cur.closest(TURN_EXCLUDE_SEL)) break;
         const cr = cur.getBoundingClientRect();
         const hasChips = chipBtns.length === 0 || chipBtns.every((b) => cur.contains(b));
@@ -4718,10 +7194,21 @@ class WindowApi:
       if (headingEl) headingEl.classList.add("gc-welcome-hidden");
       for (const b of chipBtns) b.classList.add("gc-welcome-hidden");
       const targetParent = (headingEl && headingEl.parentElement) || (chipBtns[0] && chipBtns[0].parentElement);
-      if (targetParent && !targetParent.querySelector("#gc-newchat-welcome")) {
-        const old = document.getElementById("gc-newchat-welcome");
-        if (old) old.remove();
-        targetParent.insertBefore(createWelcomeElement(), headingEl || chipBtns[0]);
+      if (targetParent) {
+        const headTop = headingEl ? headingEl.getBoundingClientRect().top : taRect.top;
+        for (const svgEl of Array.from(targetParent.querySelectorAll("svg"))) {
+          if (svgEl.closest("[data-gc-welcome=\x271\x27]") || svgEl.closest("button") || svgEl.closest(COMPOSER_SAFE_SEL)) continue;
+          const sr = svgEl.getBoundingClientRect();
+          if (sr.height >= 24 && sr.height <= 96 && sr.bottom <= headTop + 24) {
+            const holder = svgEl.parentElement && svgEl.parentElement !== targetParent && svgEl.parentElement.children.length === 1 ? svgEl.parentElement : svgEl;
+            holder.classList.add("gc-welcome-hidden");
+          }
+        }
+        if (!targetParent.querySelector("#gc-newchat-welcome")) {
+          const old = document.getElementById("gc-newchat-welcome");
+          if (old) old.remove();
+          targetParent.insertBefore(createWelcomeElement(), headingEl || chipBtns[0]);
+        }
       }
       return;
     }
@@ -4799,6 +7286,7 @@ class WindowApi:
             script.replace("__GC_APP_ID_JSON__", app_id_json)
             .replace("__GC_TR_INIT__", tr_init_json)
             .replace("__GC_DARK_INIT__", dark_init_json)
+            .replace("__GC_VOICE_INIT__", voice_init_json)
         )
 
     def _translate_thoughts_batch_bg(self, entry: dict[str, Any], req_id: str, texts: list[str]) -> None:
@@ -4877,6 +7365,633 @@ class WindowApi:
                 pass
         return {"success": True, "enabled": flag}
 
+    def _current_voice_config_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": bool(self._voice_hotkey_enabled),
+            "key": str(self._voice_hotkey_key or "ctrl_double"),
+            "delay_ms": max(500, min(4000, int(self._voice_send_delay_ms or 1500))),
+            "global": bool(self._voice_hotkey_global),
+        }
+
+    @staticmethod
+    def _voice_key_vk_spec(key_spec: str) -> tuple[list[int], bool]:
+        ks = str(key_spec or "ctrl_double").strip()
+        if ks == "ctrl_double":
+            return ([0x11, 0xA2, 0xA3], True)
+        if ks == "shift_double":
+            return ([0x10, 0xA0, 0xA1], True)
+        if ks == "alt_double":
+            return ([0x12, 0xA4, 0xA5], True)
+        if ks == "capslock_double":
+            return ([0x14], False)
+        if ks == "f8_double":
+            return ([0x77], False)
+        if ks == "f9_double":
+            return ([0x78], False)
+        if ks == "pause_double":
+            return ([0x13], False)
+        if ks == "enter_double":
+            return ([0x0D], False)
+        if ks.startswith("code:"):
+            code = ks[5:].strip()
+            vk_map = {
+                "F1": 0x70, "F2": 0x71, "F3": 0x72, "F4": 0x73, "F5": 0x74, "F6": 0x75,
+                "F7": 0x76, "F8": 0x77, "F9": 0x78, "F10": 0x79, "F11": 0x7A, "F12": 0x7B,
+                "Insert": 0x2D, "Delete": 0x2E, "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22,
+                "Space": 0x20, "Enter": 0x0D, "NumpadEnter": 0x0D, "Tab": 0x09, "Backspace": 0x08,
+                "Pause": 0x13, "ScrollLock": 0x91, "CapsLock": 0x14,
+                "Backquote": 0xC0, "Escape": 0x1B,
+                "Comma": 0xBC, "Period": 0xBE, "Slash": 0xBF, "Semicolon": 0xBA,
+                "Quote": 0xDE, "BracketLeft": 0xDB, "BracketRight": 0xDD, "Backslash": 0xDC,
+                "Minus": 0xBD, "Equal": 0xBB,
+            }
+            if code in vk_map:
+                return ([vk_map[code]], False)
+            if code.startswith("Key") and len(code) == 4 and code[3].isalpha():
+                return ([ord(code[3].upper())], False)
+            if code.startswith("Digit") and len(code) == 6 and code[5].isdigit():
+                return ([ord(code[5])], False)
+        return ([], False)
+
+    def _ensure_voice_global_thread(self) -> None:
+        if sys.platform != "win32" or self._exiting_done:
+            return
+        if not (self._voice_hotkey_enabled and self._voice_hotkey_global):
+            return
+        with self._voice_hook_lock:
+            t = self._voice_hook_thread
+            if t is not None and t.is_alive():
+                return
+            self._voice_hook_stop.clear()
+
+            def _monitor() -> None:
+                import ctypes
+                u32 = ctypes.windll.user32
+                skip_vks = {0x15, 0x16, 0x17, 0x18, 0x19, 0x1A, 0xE5, 0xE7, 0xFC, 0xFE}
+                scan_vks = [vk for vk in range(0x08, 0xFF) if vk not in skip_vks]
+                was_down = False
+                down_at = 0.0
+                tainted = False
+                last_tap_up = 0.0
+                last_fire = 0.0
+                prev_spec = ""
+                other_prev: dict[int, bool] = {vk: ((u32.GetAsyncKeyState(vk) & 0x8000) != 0) for vk in scan_vks}
+                while not self._voice_hook_stop.is_set() and not self._exiting_done:
+                    if not (self._voice_hotkey_enabled and self._voice_hotkey_global):
+                        break
+                    cur_spec = str(self._voice_hotkey_key or "ctrl_double")
+                    if cur_spec != prev_spec:
+                        prev_spec = cur_spec
+                        was_down = False
+                        tainted = False
+                        last_tap_up = 0.0
+                    target_vks, is_mod = self._voice_key_vk_spec(cur_spec)
+                    if not target_vks:
+                        time.sleep(0.2)
+                        continue
+                    # When Gemini Control itself is foreground (and split browser isn't stealing focus),
+                    # JS detectors handle double-tap natively.
+                    try:
+                        fg = int(u32.GetForegroundWindow() or 0)
+                        main_h = int(getattr(self, "_cached_main_hwnd", 0) or 0)
+                        if not main_h:
+                            main_h = self._main_window_hwnd()
+                            if main_h:
+                                self._cached_main_hwnd = main_h
+                        if fg and main_h and fg == main_h and not (self._split_docked and is_mod):
+                            was_down = False
+                            last_tap_up = 0.0
+                            time.sleep(0.05)
+                            continue
+                    except Exception:
+                        pass
+                    now = time.monotonic()
+                    down_now = any((u32.GetAsyncKeyState(vk) & 0x8000) != 0 for vk in target_vks)
+                    target_set = set(target_vks)
+                    any_other_edge = False
+                    for vk in scan_vks:
+                        if vk in target_set:
+                            continue
+                        st = (u32.GetAsyncKeyState(vk) & 0x8000) != 0
+                        if st and not other_prev.get(vk, False):
+                            any_other_edge = True
+                        other_prev[vk] = st
+                    for mvk in (0x10, 0x11, 0x12, 0x5B, 0x5C):
+                        if mvk not in target_set and (u32.GetAsyncKeyState(mvk) & 0x8000) != 0:
+                            any_other_edge = True
+                    if any_other_edge:
+                        if was_down:
+                            tainted = True
+                        last_tap_up = 0.0
+                    if down_now and not was_down:
+                        was_down = True
+                        down_at = now
+                        tainted = any_other_edge
+                    elif not down_now and was_down:
+                        was_down = False
+                        if not tainted and (now - down_at) <= 0.48:
+                            if last_tap_up and 0.03 <= (now - last_tap_up) <= 0.60 and (now - last_fire) >= 0.65:
+                                last_tap_up = 0.0
+                                last_fire = now
+                                threading.Thread(
+                                    target=self.trigger_voice_dictation,
+                                    daemon=True,
+                                    name="voice-global-fire",
+                                ).start()
+                            else:
+                                last_tap_up = now
+                        else:
+                            last_tap_up = 0.0
+                    time.sleep(0.02)
+
+            th = threading.Thread(target=_monitor, daemon=True, name="gc-voice-hotkey")
+            self._voice_hook_thread = th
+            th.start()
+
+    def set_voice_hotkey_config(
+        self,
+        enabled: bool | None = None,
+        key: str | None = None,
+        delay_ms: int | None = None,
+        global_mode: bool | None = None,
+    ) -> dict[str, Any]:
+        if enabled is not None:
+            self._voice_hotkey_enabled = bool(enabled)
+        if key is not None and str(key).strip():
+            self._voice_hotkey_key = str(key).strip()[:64]
+        if delay_ms is not None:
+            self._voice_send_delay_ms = max(500, min(4000, int(delay_ms)))
+        if global_mode is not None:
+            self._voice_hotkey_global = bool(global_mode)
+        if self._voice_hotkey_enabled and self._voice_hotkey_global:
+            self._ensure_voice_global_thread()
+        cfg = self._current_voice_config_dict()
+        js = f"window.__gcSetVoiceHotkeyConfig && window.__gcSetVoiceHotkeyConfig({json.dumps(cfg)});"
+        main_native = getattr(self._window, "native", None) if self._window is not None else None
+        if sys.platform == "win32" and main_native is not None:
+            try:
+                from System import Action  # type: ignore
+
+                def _apply_all() -> None:
+                    with self._chat_lock:
+                        entries = list(self._chat_views.values())
+                    for ent in entries:
+                        try:
+                            wv = ent.get("wv")
+                            core = getattr(wv, "CoreWebView2", None) if wv is not None and ent.get("ready") else None
+                            if core is not None:
+                                core.ExecuteScriptAsync(js)
+                        except Exception:
+                            pass
+
+                if getattr(main_native, "InvokeRequired", False):
+                    main_native.BeginInvoke(Action(_apply_all))
+                else:
+                    _apply_all()
+            except Exception:
+                pass
+        return {"success": True, **cfg}
+
+    def _maybe_show_bg_voice_pill(self, st_v: str, msg_t: str) -> None:
+        if sys.platform != "win32" or self._exiting_done:
+            return
+        main_native = getattr(self._window, "native", None) if self._window is not None else None
+        if main_native is None or getattr(main_native, "IsDisposed", False):
+            return
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            import math
+            from System import Action  # type: ignore
+            from System.Drawing import Color, Font, FontStyle, Pen, Rectangle, Region, Size, SolidBrush  # type: ignore
+            from System.Drawing.Drawing2D import GraphicsPath, LineCap, LineJoin, SmoothingMode  # type: ignore
+            from System.Windows.Forms import ControlStyles, Cursor, Cursors, Form, FormBorderStyle, FormStartPosition, MouseButtons, Screen, TextFormatFlags, TextRenderer, Timer  # type: ignore
+
+            short_map = {
+                "started": "אני מקשיב",
+                "stopping": "אין בעיה",
+                "sent": "אין בעיה",
+                "empty": "לא נקלט",
+                "no_mic": "אין מיקרופון",
+            }
+            pill_txt = short_map.get(st_v)
+            if not pill_txt:
+                return
+            if st_v == "started":
+                hold_sec = 90.0
+            elif st_v == "stopping":
+                hold_sec = 4.5
+            elif st_v == "sent":
+                hold_sec = 1.15
+            else:
+                hold_sec = 1.35
+
+            def _apply_round_region(form_obj: Any, w_px: int, h_px: int) -> None:
+                try:
+                    gp = GraphicsPath()
+                    r = min(h_px, max(10, h_px - 1))
+                    gp.AddArc(0, 0, r, r, 180, 90)
+                    gp.AddArc(w_px - r, 0, r, r, 270, 90)
+                    gp.AddArc(w_px - r, h_px - r, r, r, 0, 90)
+                    gp.AddArc(0, h_px - r, r, r, 90, 90)
+                    gp.CloseFigure()
+                    form_obj.Region = Region(gp)
+                except Exception:
+                    pass
+
+            def _hit_send_btn(mx: int, my: int, mm: dict[str, Any]) -> bool:
+                if str(mm.get("state") or "") != "started":
+                    return False
+                br = mm.get("btn_rect")
+                if not br:
+                    return False
+                bx, by, bw, bh = br
+                pad = 3
+                return (bx - pad) <= mx <= (bx + bw + pad) and (by - pad) <= my <= (by + bh + pad)
+
+            def _show_pill() -> None:
+                try:
+                    if getattr(main_native, "IsDisposed", False) or self._exiting_done:
+                        return
+                    u32 = ctypes.WinDLL("user32")
+                    u32.SetWindowPos.argtypes = [wt.HWND, wt.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.UINT]
+                    u32.SetWindowPos.restype = wt.BOOL
+                    u32.ShowWindow.argtypes = [wt.HWND, ctypes.c_int]
+                    u32.ShowWindow.restype = wt.BOOL
+                    u32.GetWindowLongW.argtypes = [wt.HWND, ctypes.c_int]
+                    u32.GetWindowLongW.restype = ctypes.c_long
+                    u32.SetWindowLongW.argtypes = [wt.HWND, ctypes.c_int, ctypes.c_long]
+                    u32.SetWindowLongW.restype = ctypes.c_long
+                    u32.IsWindowVisible.argtypes = [wt.HWND]
+                    u32.IsWindowVisible.restype = wt.BOOL
+                    hwnd_topmost = wt.HWND(-1)
+                    meta = self._voice_pill_meta
+                    pf = self._voice_pill_form
+                    if pf is None or getattr(pf, "IsDisposed", False):
+                        pf = Form()
+                        pf.FormBorderStyle = getattr(FormBorderStyle, "None")
+                        pf.StartPosition = FormStartPosition.Manual
+                        pf.ShowInTaskbar = False
+                        pf.TopMost = True
+                        pf.Enabled = True
+                        pf.Opacity = 0.82
+                        pf.BackColor = Color.FromArgb(46, 48, 52)
+                        try:
+                            from System.Reflection import BindingFlags  # type: ignore
+                            prop_db = pf.GetType().GetProperty("DoubleBuffered", BindingFlags.Instance | BindingFlags.NonPublic)
+                            if prop_db is not None:
+                                prop_db.SetValue(pf, True, None)
+                            m_style = pf.GetType().GetMethod("SetStyle", BindingFlags.Instance | BindingFlags.NonPublic)
+                            if m_style is not None:
+                                m_style.Invoke(pf, [ControlStyles.Selectable, False])
+                        except Exception:
+                            pass
+
+                        def _on_paint(_s: Any, e: Any) -> None:
+                            try:
+                                g = e.Graphics
+                                g.SmoothingMode = SmoothingMode.AntiAlias
+                                cw = int(pf.Width)
+                                ch = int(pf.Height)
+                                st_cur = str(meta.get("state") or "")
+                                txt_cur = str(meta.get("text") or "")
+                                scale_p = float(meta.get("scale") or 1.0)
+                                bg_brush = SolidBrush(Color.FromArgb(46, 48, 52))
+                                try:
+                                    g.FillRectangle(bg_brush, 0, 0, cw, ch)
+                                finally:
+                                    bg_brush.Dispose()
+                                try:
+                                    gp_b = GraphicsPath()
+                                    rr = max(10, ch - 2)
+                                    gp_b.AddArc(0, 0, rr, rr, 180, 90)
+                                    gp_b.AddArc(cw - rr - 1, 0, rr, rr, 270, 90)
+                                    gp_b.AddArc(cw - rr - 1, ch - rr - 1, rr, rr, 0, 90)
+                                    gp_b.AddArc(0, ch - rr - 1, rr, rr, 90, 90)
+                                    gp_b.CloseFigure()
+                                    pen = Pen(Color.FromArgb(132, 138, 146), 1.0)
+                                    try:
+                                        g.DrawPath(pen, gp_b)
+                                    finally:
+                                        pen.Dispose()
+                                        gp_b.Dispose()
+                                except Exception:
+                                    pass
+
+                                if st_cur == "started":
+                                    br = meta.get("btn_rect")
+                                    if br:
+                                        bx, by, bw, bh = br
+                                        hovered = bool(meta.get("btn_hover"))
+                                        circ_col = Color.FromArgb(134, 140, 148) if hovered else Color.FromArgb(92, 96, 102)
+                                        cb = SolidBrush(circ_col)
+                                        try:
+                                            g.FillEllipse(cb, float(bx), float(by), float(bw), float(bh))
+                                        finally:
+                                            cb.Dispose()
+                                        cx = float(bx) + float(bw) / 2.0
+                                        cy = float(by) + float(bh) / 2.0
+                                        u = float(bw) * 0.23
+                                        ap = Pen(Color.FromArgb(248, 250, 252), max(1.5, float(1.7 * scale_p)))
+                                        try:
+                                            ap.StartCap = LineCap.Round
+                                            ap.EndCap = LineCap.Round
+                                            ap.LineJoin = LineJoin.Round
+                                            g.DrawLine(ap, cx, cy + u, cx, cy - u)
+                                            g.DrawLine(ap, cx - u, cy, cx, cy - u)
+                                            g.DrawLine(ap, cx + u, cy, cx, cy - u)
+                                        finally:
+                                            ap.Dispose()
+
+                                    dots_r = float(meta.get("dots_right") or (cw - int(round(10 * scale_p))))
+                                    phase_t = time.monotonic() * 5.2
+                                    for idx_d in range(3):
+                                        p_val = 0.5 + 0.5 * math.sin(phase_t - idx_d * 0.85)
+                                        rad = (1.35 + 0.60 * p_val) * scale_p
+                                        alpha = int(110 + 145 * p_val)
+                                        dcx = dots_r - (2.4 + idx_d * 6.4) * scale_p
+                                        dcy = (float(ch) / 2.0) - (0.7 * scale_p * p_val) + (0.35 * scale_p)
+                                        db = SolidBrush(Color.FromArgb(alpha, 255, 255, 255))
+                                        try:
+                                            g.FillEllipse(db, float(dcx - rad), float(dcy - rad), float(rad * 2.0), float(rad * 2.0))
+                                        finally:
+                                            db.Dispose()
+
+                                fnt = Font("Segoe UI", 9.5, FontStyle.Bold)
+                                try:
+                                    flags = TextFormatFlags.RightToLeft | TextFormatFlags.VerticalCenter | TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix
+                                    tr_tuple = meta.get("txt_rect")
+                                    if tr_tuple:
+                                        txt_rect = Rectangle(int(tr_tuple[0]), int(tr_tuple[1]), max(20, int(tr_tuple[2])), int(tr_tuple[3]))
+                                    else:
+                                        txt_rect = Rectangle(int(round(8 * scale_p)), 0, max(20, cw - int(round(16 * scale_p))), ch)
+                                    txt_col = Color.FromArgb(250, 250, 252) if st_cur == "started" else (Color.FromArgb(236, 253, 245) if st_cur in ("stopping", "sent") else Color.FromArgb(253, 230, 138))
+                                    TextRenderer.DrawText(g, txt_cur, fnt, txt_rect, txt_col, flags)
+                                finally:
+                                    fnt.Dispose()
+                            except Exception:
+                                pass
+
+                        def _on_mouse_move(_s: Any, e: Any) -> None:
+                            try:
+                                over = _hit_send_btn(int(e.X), int(e.Y), meta)
+                                if over != bool(meta.get("btn_hover")):
+                                    meta["btn_hover"] = over
+                                    pf.Cursor = Cursors.Hand if over else Cursors.Default
+                                    pf.Opacity = 0.90 if over else 0.82
+                                    pf.Invalidate()
+                            except Exception:
+                                pass
+
+                        def _on_mouse_leave(_s: Any, _e: Any) -> None:
+                            try:
+                                if bool(meta.get("btn_hover")):
+                                    meta["btn_hover"] = False
+                                    pf.Cursor = Cursors.Default
+                                    pf.Opacity = 0.82
+                                    pf.Invalidate()
+                            except Exception:
+                                pass
+
+                        def _on_mouse_down(_s: Any, e: Any) -> None:
+                            try:
+                                if e.Button != MouseButtons.Left:
+                                    return
+                                if not _hit_send_btn(int(e.X), int(e.Y), meta):
+                                    return
+                                now_c = time.monotonic()
+                                if (now_c - float(meta.get("last_click") or 0.0)) < 0.45:
+                                    return
+                                meta["last_click"] = now_c
+                                meta["btn_hover"] = False
+                                pf.Cursor = Cursors.Default
+                                pf.Opacity = 0.82
+                                threading.Thread(
+                                    target=lambda: self.trigger_voice_dictation(bypass_debounce=True),
+                                    daemon=True,
+                                    name="voice-pill-send",
+                                ).start()
+                            except Exception:
+                                pass
+
+                        pf.Paint += _on_paint
+                        pf.MouseMove += _on_mouse_move
+                        pf.MouseLeave += _on_mouse_leave
+                        pf.MouseDown += _on_mouse_down
+                        _ = pf.Handle
+                        self._voice_pill_form = pf
+                        self._voice_pill_label = None
+
+                    try:
+                        dpi = float(getattr(pf, "DeviceDpi", 96) or 96)
+                    except Exception:
+                        dpi = 96.0
+                    scale = max(0.85, min(2.0, dpi / 96.0))
+                    fnt_m = Font("Segoe UI", 9.5, FontStyle.Bold)
+                    try:
+                        measured = TextRenderer.MeasureText(pill_txt, fnt_m)
+                        tw = int(measured.Width)
+                    except Exception:
+                        tw = int(len(pill_txt) * 8.0 * scale)
+                    finally:
+                        fnt_m.Dispose()
+                    h = max(28, int(round(32 * scale)))
+                    if st_v == "started":
+                        pad_l = int(round(6 * scale))
+                        btn_d = max(18, int(round(21 * scale)))
+                        gap1 = int(round(6 * scale))
+                        gap2 = int(round(5 * scale))
+                        dots_w = int(round(19 * scale))
+                        pad_r = int(round(10 * scale))
+                        w = max(int(round(128 * scale)), pad_l + btn_d + gap1 + tw + gap2 + dots_w + pad_r)
+                        meta["btn_rect"] = (pad_l, (h - btn_d) // 2, btn_d, btn_d)
+                        meta["dots_right"] = w - pad_r
+                        meta["txt_rect"] = (pad_l + btn_d + gap1 - int(round(1 * scale)), 0, tw + int(round(6 * scale)), h)
+                    else:
+                        w = max(int(round(88 * scale)), tw + int(round(30 * scale)))
+                        meta["btn_rect"] = None
+                        meta["btn_hover"] = False
+                        meta["dots_right"] = 0
+                        meta["txt_rect"] = (int(round(10 * scale)), 0, w - int(round(20 * scale)), h)
+                        try:
+                            pf.Cursor = Cursors.Default
+                            pf.Opacity = 0.82
+                        except Exception:
+                            pass
+                    try:
+                        wa = Screen.FromPoint(Cursor.Position).WorkingArea
+                    except Exception:
+                        wa = Screen.PrimaryScreen.WorkingArea
+                    x = int(wa.X + (wa.Width - w) // 2)
+                    target_y = int(wa.Y + int(round(8 * scale)))
+                    hide_y = int(wa.Y - h - 6)
+                    ph = int(pf.Handle.ToInt64())
+                    was_hidden = (meta.get("phase") == "hidden") or not bool(u32.IsWindowVisible(wt.HWND(ph)))
+                    meta["state"] = st_v
+                    meta["text"] = pill_txt
+                    meta["scale"] = scale
+                    meta["w"] = w
+                    meta["h"] = h
+                    meta["x"] = x
+                    meta["target_y"] = target_y
+                    meta["hide_y"] = hide_y
+                    now_m = time.monotonic()
+                    meta["hold_until"] = now_m + hold_sec
+                    pf.Size = Size(w, h)
+                    _apply_round_region(pf, w, h)
+                    ex = int(u32.GetWindowLongW(wt.HWND(ph), -20) or 0)
+                    u32.SetWindowLongW(wt.HWND(ph), -20, (ex & ~0x00000020) | 0x08000000 | 0x00000080 | 0x00000008)
+                    if was_hidden:
+                        meta["cur_y"] = float(hide_y)
+                        meta["phase"] = "entering"
+                        meta["anim_start"] = now_m
+                        u32.SetWindowPos(wt.HWND(ph), hwnd_topmost, x, hide_y, w, h, 0x0010 | 0x0040)
+                    else:
+                        cy = int(round(float(meta.get("cur_y", target_y))))
+                        if meta.get("phase") == "exiting":
+                            meta["phase"] = "entering"
+                            meta["anim_start"] = now_m
+                        u32.SetWindowPos(wt.HWND(ph), hwnd_topmost, x, cy, w, h, 0x0010 | 0x0040)
+                    pf.Invalidate()
+                    pf.Update()
+
+                    tm = self._voice_pill_timer
+                    if tm is None:
+                        tm = Timer()
+                        tm.Interval = 16
+
+                        def _on_tick(_s: Any = None, _e: Any = None) -> None:
+                            try:
+                                p = self._voice_pill_form
+                                if p is None or getattr(p, "IsDisposed", False) or self._exiting_done:
+                                    tm.Stop()
+                                    return
+                                mm = self._voice_pill_meta
+                                phase = str(mm.get("phase") or "hidden")
+                                now_t = time.monotonic()
+                                ph_t = int(p.Handle.ToInt64())
+                                px = int(mm.get("x") or 0)
+                                pw = int(mm.get("w") or 132)
+                                ph_h = int(mm.get("h") or 32)
+                                ty = float(mm.get("target_y") or 6)
+                                hy = float(mm.get("hide_y") or -40)
+                                if phase == "entering":
+                                    dur = 0.17
+                                    prog = min(1.0, max(0.0, (now_t - float(mm.get("anim_start") or now_t)) / dur))
+                                    eased = 1.0 - (1.0 - prog) ** 3
+                                    cy = hy + (ty - hy) * eased
+                                    mm["cur_y"] = cy
+                                    u32.SetWindowPos(wt.HWND(ph_t), hwnd_topmost, px, int(round(cy)), pw, ph_h, 0x0010 | 0x0001 | 0x0040)
+                                    if str(mm.get("state") or "") == "started":
+                                        dt = int(mm.get("dot_tick") or 0) + 1
+                                        mm["dot_tick"] = dt
+                                        if dt % 2 == 0:
+                                            p.Invalidate()
+                                    if prog >= 1.0:
+                                        mm["phase"] = "visible"
+                                elif phase == "visible":
+                                    if str(mm.get("state") or "") == "started":
+                                        dt = int(mm.get("dot_tick") or 0) + 1
+                                        mm["dot_tick"] = dt
+                                        if dt % 2 == 0:
+                                            p.Invalidate()
+                                    if now_t >= float(mm.get("hold_until") or 0.0):
+                                        mm["phase"] = "exiting"
+                                        mm["anim_start"] = now_t
+                                elif phase == "exiting":
+                                    dur = 0.16
+                                    prog = min(1.0, max(0.0, (now_t - float(mm.get("anim_start") or now_t)) / dur))
+                                    eased = prog ** 2
+                                    cy = ty + (hy - ty) * eased
+                                    mm["cur_y"] = cy
+                                    u32.SetWindowPos(wt.HWND(ph_t), hwnd_topmost, px, int(round(cy)), pw, ph_h, 0x0010 | 0x0001 | 0x0040)
+                                    if prog >= 1.0:
+                                        mm["phase"] = "hidden"
+                                        u32.ShowWindow(wt.HWND(ph_t), 0)
+                                        tm.Stop()
+                                else:
+                                    tm.Stop()
+                            except Exception:
+                                try:
+                                    tm.Stop()
+                                except Exception:
+                                    pass
+
+                        tm.Tick += _on_tick
+                        self._voice_pill_timer = tm
+                    if not tm.Enabled:
+                        tm.Start()
+                except Exception:
+                    pass
+
+            if getattr(main_native, "InvokeRequired", False):
+                main_native.BeginInvoke(Action(_show_pill))
+            else:
+                _show_pill()
+        except Exception:
+            pass
+
+    def trigger_voice_dictation(self, bypass_debounce: bool = False) -> dict[str, Any]:
+        if not self._voice_hotkey_enabled:
+            return {"success": False, "disabled": True}
+        now = time.monotonic()
+        with self._voice_trigger_lock:
+            if not bypass_debounce and (now - self._voice_last_trigger_ts) < 0.65:
+                return {"success": True, "debounced": True}
+            self._voice_last_trigger_ts = now
+        delay_ms = max(500, min(4000, int(self._voice_send_delay_ms or 1500)))
+        main_native = getattr(self._window, "native", None) if self._window is not None else None
+        if sys.platform != "win32" or main_native is None:
+            return {"success": False, "error": "חלון האפליקציה אינו זמין"}
+        with self._chat_lock:
+            acc_id = self._chat_active_account_id
+            if not acc_id and self._runtime is not None:
+                acc_id = str(getattr(self._runtime.accounts, "active_account_id", "") or "")
+            entry = self._chat_views.get(acc_id) if acc_id else None
+            if entry is None and self._chat_views:
+                entry = next(iter(self._chat_views.values()), None)
+        if not entry or not entry.get("ready"):
+            self._eval_main_js_async(f"showToast({json.dumps('חלון הצ׳אט עדיין נטען...')});")
+            return {"success": False, "error": "חלון הצ׳אט עדיין נטען"}
+        wv = entry.get("wv")
+        if wv is None:
+            return {"success": False, "error": "WebView2 לא זמין"}
+        try:
+            from System import Action  # type: ignore
+            js = f"window.__gcTriggerVoiceDictation && window.__gcTriggerVoiceDictation({int(delay_ms)});"
+            def _exec_voice() -> None:
+                try:
+                    if getattr(main_native, "IsDisposed", False) or getattr(wv, "IsDisposed", False):
+                        return
+                    try:
+                        if int(getattr(wv, "Width", 0) or 0) < 140 or int(getattr(wv, "Height", 0) or 0) < 140:
+                            from System.Drawing import Size  # type: ignore
+                            wv.Size = Size(900, 700)
+                    except Exception:
+                        pass
+                    core = getattr(wv, "CoreWebView2", None)
+                    if core is not None:
+                        try:
+                            if getattr(core, "IsSuspended", False):
+                                core.Resume()
+                        except Exception:
+                            pass
+                        try:
+                            from Microsoft.Web.WebView2.Core import CoreWebView2MemoryUsageTargetLevel  # type: ignore
+                            core.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal
+                        except Exception:
+                            pass
+                        core.ExecuteScriptAsync(js)
+                except Exception:
+                    pass
+            if getattr(main_native, "InvokeRequired", False):
+                main_native.BeginInvoke(Action(_exec_voice))
+            else:
+                _exec_voice()
+            return {"success": True, "delay_ms": delay_ms}
+        except Exception as exc:
+            return {"success": False, "error": str(exc)}
+
     def set_ui_theme(self, dark: bool = False) -> dict[str, Any]:
         flag = bool(dark)
         self._dark_theme = flag
@@ -4895,6 +8010,12 @@ class WindowApi:
             bg = Color.FromArgb(32, 33, 36) if flag else Color.White
 
             def _apply_theme() -> None:
+                try:
+                    from System.Drawing import ColorTranslator  # type: ignore
+                    rim_hex = "#18181B" if flag else "#F4F4F5"
+                    main_native.BackColor = ColorTranslator.FromHtml(rim_hex)
+                except Exception:
+                    pass
                 with self._chat_lock:
                     entries = list(self._chat_views.values())
                 for ent in entries:
@@ -4925,136 +8046,118 @@ class WindowApi:
             pass
         return {"success": True, "dark": flag}
 
+    def _install_frameless_resize_hook_ui(self, native: Any) -> bool:
+        # Intentionally disabled: subclassing live BrowserForm GWLP_WNDPROC in Python
+        # causes cross-process WebView2 hangs (AppHangXProcB1). Resizing uses non-blocking
+        # SetWindowPos drag loop + WinForms Padding(5) rim instead.
+        return False
+
     def start_window_resize(self, edge: str = "") -> dict[str, Any]:
-        if sys.platform != "win32" or self._window is None:
+        if sys.platform != "win32" or self._window is None or self._is_onboarding_mode:
             return {"success": False}
         edge_clean = str(edge or "").strip().lower()
-        valid_edges = {"left", "right", "top", "top-left", "top-right", "bottom", "bottom-left", "bottom-right"}
+        valid_edges = {"left", "right", "top", "bottom", "top-left", "top-right", "bottom-left", "bottom-right"}
         if edge_clean not in valid_edges:
             return {"success": False}
 
         with self._resize_lock:
             if self._resize_active:
-                return {"success": True, "busy": True}
+                return {"success": True, "already_active": True}
             self._resize_active = True
 
         try:
             import ctypes
-            from System import Action  # type: ignore
-            from System.Drawing import Rectangle  # type: ignore
-            from System.Windows.Forms import FormWindowState  # type: ignore
+            import ctypes.wintypes as wt
 
             native = getattr(self._window, "native", None)
             if native is None or getattr(native, "IsDisposed", False):
-                self._resize_active = False
+                with self._resize_lock:
+                    self._resize_active = False
                 return {"success": False}
-
-            class _POINT(ctypes.Structure):
-                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
 
             u32 = ctypes.windll.user32
-            pt0 = _POINT()
-            u32.GetCursorPos(ctypes.byref(pt0))
-            cx0, cy0 = int(pt0.x), int(pt0.y)
-
-            state_box: dict[str, Any] = {"ok": False}
-            ready_ev = threading.Event()
-
-            def _read_initial() -> None:
-                try:
-                    if not getattr(native, "IsDisposed", False) and native.WindowState != FormWindowState.Maximized:
-                        b = native.Bounds
-                        sc_factor = float(getattr(native, "_scale", 1) or 1)
-                        state_box.update({
-                            "ok": True,
-                            "x": int(b.X),
-                            "y": int(b.Y),
-                            "w": int(b.Width),
-                            "h": int(b.Height),
-                            "scale": sc_factor,
-                        })
-                except Exception:
-                    pass
-                finally:
-                    ready_ev.set()
-
-            if getattr(native, "InvokeRequired", False):
-                native.BeginInvoke(Action(_read_initial))
-                ready_ev.wait(timeout=0.5)
-            else:
-                _read_initial()
-
-            if not state_box.get("ok"):
-                self._resize_active = False
+            hwnd = int(native.Handle.ToInt64())
+            if hwnd <= 0 or u32.IsZoomed(hwnd):
+                with self._resize_lock:
+                    self._resize_active = False
                 return {"success": False}
 
-            x0, y0, w0, h0 = state_box["x"], state_box["y"], state_box["w"], state_box["h"]
-            scale = max(1.0, float(state_box.get("scale") or 1.0))
+            scale = float(getattr(native, "_scale", 1.0) or 1.0)
+            if scale < 0.5 or scale > 4.0:
+                scale = 1.0
             min_w = max(340, int(round(340 * scale)))
             min_h = max(300, int(round(300 * scale)))
 
+            pt0 = wt.POINT()
+            rc0 = wt.RECT()
+            u32.GetCursorPos(ctypes.byref(pt0))
+            u32.GetWindowRect(hwnd, ctypes.byref(rc0))
+            start_x, start_y = int(pt0.x), int(pt0.y)
+            orig_l, orig_t, orig_r, orig_b = int(rc0.left), int(rc0.top), int(rc0.right), int(rc0.bottom)
+            vk_primary = 0x02 if u32.GetSystemMetrics(23) else 0x01
+            SWP_NOZORDER = 0x0004
+            SWP_NOACTIVATE = 0x0010
+
+            resize_l = "left" in edge_clean
+            resize_r = "right" in edge_clean
+            resize_t = "top" in edge_clean
+            resize_b = "bottom" in edge_clean
+
             def _drag_loop() -> None:
-                last_rect = (x0, y0, w0, h0)
-                ui_pending = {"flag": False, "rect": last_rect}
-                pt = _POINT()
-                deadline = time.time() + 30.0
+                pt = wt.POINT()
+                last_rect = (orig_l, orig_t, orig_r - orig_l, orig_b - orig_t)
+                started_at = time.monotonic()
                 try:
-                    while time.time() < deadline:
-                        if getattr(native, "IsDisposed", False):
+                    u32.ReleaseCapture()
+                    while not self._force_exit:
+                        elapsed = time.monotonic() - started_at
+                        btn_down = (u32.GetAsyncKeyState(vk_primary) & 0x8000) != 0
+                        if not btn_down and elapsed >= 0.14:
                             break
-                        if (u32.GetAsyncKeyState(0x01) & 0x8000) == 0:
+                        if elapsed > 30.0:
+                            break
+                        if not u32.IsWindow(hwnd) or u32.IsZoomed(hwnd):
                             break
                         u32.GetCursorPos(ctypes.byref(pt))
-                        dx = int(pt.x) - cx0
-                        dy = int(pt.y) - cy0
-                        nx, ny, nw, nh = x0, y0, w0, h0
-                        if "right" in edge_clean:
-                            nw = max(min_w, w0 + dx)
-                        if "left" in edge_clean:
-                            nw = max(min_w, w0 - dx)
-                            nx = x0 + (w0 - nw)
-                        if "bottom" in edge_clean:
-                            nh = max(min_h, h0 + dy)
-                        if "top" in edge_clean:
-                            nh = max(min_h, h0 - dy)
-                            ny = y0 + (h0 - nh)
-
-                        rect = (nx, ny, nw, nh)
-                        if rect != last_rect:
-                            last_rect = rect
-                            ui_pending["rect"] = rect
-                            if not ui_pending["flag"]:
-                                ui_pending["flag"] = True
-
-                                def _apply_bounds() -> None:
-                                    try:
-                                        rx, ry, rw, rh = ui_pending["rect"]
-                                        if not getattr(native, "IsDisposed", False):
-                                            native.Bounds = Rectangle(rx, ry, rw, rh)
-                                    except Exception:
-                                        pass
-                                    finally:
-                                        ui_pending["flag"] = False
-
-                                try:
-                                    native.BeginInvoke(Action(_apply_bounds))
-                                except Exception:
-                                    ui_pending["flag"] = False
-                        time.sleep(0.012)
+                        dx = int(pt.x) - start_x
+                        dy = int(pt.y) - start_y
+                        nl, nt, nr, nb = orig_l, orig_t, orig_r, orig_b
+                        if resize_l:
+                            nl = min(orig_r - min_w, orig_l + dx)
+                        if resize_r:
+                            nr = max(orig_l + min_w, orig_r + dx)
+                        if resize_t:
+                            nt = min(orig_b - min_h, orig_t + dy)
+                        if resize_b:
+                            nb = max(orig_t + min_h, orig_b + dy)
+                        nw = max(min_w, nr - nl)
+                        nh = max(min_h, nb - nt)
+                        cur_rect = (nl, nt, nw, nh)
+                        if cur_rect != last_rect:
+                            u32.SetWindowPos(hwnd, 0, nl, nt, nw, nh, SWP_NOZORDER | SWP_NOACTIVATE)
+                            last_rect = cur_rect
+                        time.sleep(0.01)
+                except Exception as exc:
+                    self._log_ui(f"window resize drag loop error: {exc}")
                 finally:
                     with self._resize_lock:
                         self._resize_active = False
                     try:
                         self._sync_chat_bounds()
+                        if self._split_docked:
+                            self._sync_split_bounds()
                     except Exception:
                         pass
-                    self._eval_main_js_async("window.syncDockedChatRect && window.syncDockedChatRect(true);")
+                    self._eval_main_js_async(
+                        "window.syncDockedChatRect && window.syncDockedChatRect(true);"
+                    )
 
-            threading.Thread(target=_drag_loop, daemon=True, name="win-edge-resize").start()
+            threading.Thread(target=_drag_loop, daemon=True, name="win-resize-drag").start()
             return {"success": True}
         except Exception as exc:
             with self._resize_lock:
                 self._resize_active = False
+            self._log_ui(f"start_window_resize error: {exc}")
             return {"success": False, "error": str(exc)}
 
     def _reset_chat_view_on_logout(self, account_ids: list[str]) -> None:
@@ -5126,7 +8229,9 @@ class WindowApi:
 
         def _create_wv(target_prof: str) -> Any:
             ctrl = WebView2()
-            ctrl.CreationProperties = self._build_webview2_creation_props(target_prof)
+            shared_env = self._resolve_shared_wv2_env_ui(main_native, target_prof)
+            if shared_env is None:
+                ctrl.CreationProperties = self._build_webview2_creation_props(target_prof)
             ctrl.Dock = getattr(DockStyle, "None")
             ctrl.DefaultBackgroundColor = Color.FromArgb(32, 33, 36) if self._dark_theme else Color.White
             ctrl.Visible = False
@@ -5282,6 +8387,29 @@ class WindowApi:
                                         entry["stalled_hidden"] = False
                                         self._sync_chat_bounds()
                                     return
+                                if isinstance(data, dict) and data.get("type") == "gc_voice_hotkey":
+                                    threading.Thread(
+                                        target=self.trigger_voice_dictation,
+                                        daemon=True,
+                                        name="voice-hotkey",
+                                    ).start()
+                                    return
+                                if isinstance(data, dict) and data.get("type") == "gc_voice_status":
+                                    st_v = str(data.get("state") or "")
+                                    d_sec = round(max(500, int(data.get("delay_ms") or self._voice_send_delay_ms or 1500)) / 1000.0, 1)
+                                    sec_txt = str(int(d_sec)) if float(d_sec).is_integer() else str(d_sec)
+                                    msg_map = {
+                                        "started": "ההקלטה הקולית התחילה — לחץ פעמיים שוב לסיום ושליחה",
+                                        "stopping": f"ההקלטה הסתיימה — ממתין {sec_txt} שנ׳ ושולח...",
+                                        "sent": "ההודעה הקולית נשלחה",
+                                        "empty": "לא נקלט טקסט בהקלטה לשליחה",
+                                        "no_mic": "כפתור המיקרופון לא נמצא בחלון הצ׳אט",
+                                    }
+                                    msg_t = msg_map.get(st_v)
+                                    if msg_t:
+                                        self._eval_main_js_async(f"showToast({json.dumps(msg_t)});")
+                                        self._maybe_show_bg_voice_pill(st_v, msg_t)
+                                    return
                                 if isinstance(data, dict) and data.get("type") == "gc_translate_thoughts":
                                     rid = str(data.get("reqId") or "")
                                     texts = data.get("texts") or []
@@ -5305,6 +8433,7 @@ class WindowApi:
                                 entry.get("allowed_url") or start_url,
                                 translate_thoughts=self._translate_thoughts_enabled,
                                 dark_theme=self._dark_theme,
+                                voice_config=self._current_voice_config_dict(),
                             )
                             core.AddScriptToExecuteOnDocumentCreatedAsync(lock_js)
                         except Exception:
@@ -5346,6 +8475,7 @@ class WindowApi:
                                     str(entry.get("allowed_url") or ""),
                                     translate_thoughts=self._translate_thoughts_enabled,
                                     dark_theme=self._dark_theme,
+                                    voice_config=self._current_voice_config_dict(),
                                 )
                             )
                         except Exception:
@@ -5374,7 +8504,8 @@ class WindowApi:
                         init_done["v"] = True
                         self._finish_wv2_init_ui(prof_key)
                     return
-                ctrl.EnsureCoreWebView2Async(None)
+                shared_env = self._resolve_shared_wv2_env_ui(main_native, target_prof_dir)
+                ctrl.EnsureCoreWebView2Async(shared_env)
 
             self._enqueue_wv2_init_ui(prof_key, _start_init)
 
@@ -5593,6 +8724,8 @@ class WindowApi:
                 except Exception:
                     done_ev.set()
 
+            if getattr(main_native, "IsDisposed", False):
+                return None
             if not getattr(main_native, "InvokeRequired", False):
                 return None
             main_native.BeginInvoke(Action(_start))
@@ -5641,7 +8774,8 @@ class WindowApi:
                         else:
                             entry["pending_url"] = clean_u
                             try:
-                                wv.EnsureCoreWebView2Async(None)
+                                shared_env = self._resolve_shared_wv2_env_ui(main_native, str(entry.get("prof_dir") or ""))
+                                wv.EnsureCoreWebView2Async(shared_env)
                             except Exception:
                                 pass
                     except Exception:
@@ -5859,6 +8993,173 @@ class WindowApi:
             "title": str(entry.get("title") or ""),
         }
 
+    def get_docked_chat_running_state(self) -> dict[str, Any]:
+        if sys.platform != "win32":
+            return {"running": False, "title": ""}
+        acc_id, _ = self._resolve_split_account(self._chat_active_account_id)
+        with self._chat_lock:
+            entry = self._chat_views.get(acc_id)
+        if entry is None or not entry.get("ready") or entry.get("wv") is None:
+            return {"running": False, "title": ""}
+        js_check = r"""(() => {
+  try {
+    const isVis = (el) => {
+      if (!el) return false;
+      const r = el.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return false;
+      const cs = getComputedStyle(el);
+      return cs.display !== "none" && cs.visibility !== "hidden" && parseFloat(cs.opacity || "1") > 0;
+    };
+    const btns = Array.from(document.querySelectorAll("button"));
+    const stopBtn = document.querySelector("button.send-button.running, ms-run-button button.running") || btns.find((b) => {
+      if (!isVis(b)) return false;
+      if (b.closest("ms-add-media-menu, ms-mode-selector, ms-stt-button, [class*=bug], [class*=feedback]")) return false;
+      const al = (b.getAttribute("aria-label") || "").toLowerCase();
+      const tt = (b.getAttribute("mattooltip") || b.getAttribute("title") || "").toLowerCase();
+      const txt = (b.innerText || "").trim().toLowerCase();
+      if (/bug|feedback|report/.test(al + " " + tt)) return false;
+      return al === "stop" || al.includes("stop generating") || al.includes("stop response") || al.includes("cancel") || tt === "stop" || tt.includes("stop") || txt === "stop" || txt === "עצור" || txt === "stop_circle";
+    });
+    let t = (document.title || "").replace(/\s*\|\s*Google AI Studio.*$/i, "").trim();
+    return { running: Boolean(stopBtn), title: t.slice(0, 90) };
+  } catch (e) {
+    return { running: false, title: "" };
+  }
+})()"""
+        res = self._eval_chat_entry_js(entry, js_check, timeout=1.5)
+        if isinstance(res, dict):
+            return {"running": bool(res.get("running")), "title": str(res.get("title") or "").strip()}
+        return {"running": False, "title": str(entry.get("title") or "").strip()}
+
+    def dispatch_trigger_to_docked_chat(
+        self,
+        account_id: str,
+        prompt: str,
+        *,
+        chat_mode: str = "existing",
+        chat_title: str = "",
+        bound_first_prompt: str = "",
+        on_bound_chat: Any = None,
+        wait_ready_sec: float = 60.0,
+    ) -> dict[str, Any]:
+        """Send a trigger directly into the live docked chat WebView2 (works even when hidden in system tray)."""
+        if self._runtime is None or sys.platform != "win32" or self._window is None:
+            return {"handled": False}
+        clean_prompt = str(prompt or "").strip()
+        if not clean_prompt:
+            return {"handled": True, "success": False, "error": "הודעת הטריגר ריקה"}
+        acc_id, _ = self._resolve_split_account(account_id or self._chat_active_account_id)
+        with self._chat_lock:
+            entry = self._chat_views.get(acc_id)
+        if entry is None or not entry.get("ready") or entry.get("wv") is None:
+            return {"handled": False}
+
+        mode = str(chat_mode or "existing").strip().lower()
+        if mode not in ("existing", "new_then_continue", "always_new"):
+            mode = "existing"
+        want_title = str(chat_title or "").strip()
+        if want_title == "__active__":
+            want_title = ""
+        bound_fp = str(bound_first_prompt or "").strip()
+        if mode == "new_then_continue" and not want_title and not bound_fp:
+            return {"handled": False}
+
+        from .chat_bridge import (
+            _JS_CHECK_SEND_STATUS,
+            _JS_CLICK_SEND_BUTTON,
+            _JS_PRESS_ENTER_PROMPT,
+            _js_fill_prompt,
+        )
+
+        # Wait until docked chat composer is present and idle (works even while hidden in tray)
+        deadline = time.time() + max(5.0, float(wait_ready_sec or 60.0))
+        st_chk: dict[str, Any] | None = None
+        while time.time() < deadline:
+            if self._exiting_done or self._force_exit:
+                return {"handled": True, "success": False, "error": "האפליקציה נסגרת"}
+            cand = self._eval_chat_entry_js(entry, _JS_CHECK_SEND_STATUS, timeout=2.5)
+            if isinstance(cand, dict) and cand.get("ok") and int(cand.get("draftLen", -1)) >= 0:
+                st_chk = cand
+                if not cand.get("running"):
+                    break
+            time.sleep(0.75)
+
+        if not isinstance(st_chk, dict) or not st_chk.get("ok"):
+            return {"handled": False}
+
+        if mode == "always_new":
+            nc = self.chat_view_action("new_chat", "", acc_id)
+            if not nc.get("success"):
+                return {"handled": False}
+            time.sleep(0.6)
+        elif want_title:
+            sel = self.chat_view_action("select_chat", want_title, acc_id)
+            if not sel.get("success"):
+                return {"handled": False}
+            time.sleep(0.55)
+
+        filled = self._eval_chat_entry_js(entry, _js_fill_prompt(clean_prompt), timeout=4.0)
+        if not isinstance(filled, dict) or not filled.get("ok"):
+            return {
+                "handled": True,
+                "success": False,
+                "error": (filled or {}).get("error", "הזנת ההודעה לתיבת הצ׳אט המשובצת נכשלה"),
+            }
+
+        clicked_info: dict[str, Any] | None = None
+        for _ in range(16):
+            time.sleep(0.08)
+            res = self._eval_chat_entry_js(entry, _JS_CLICK_SEND_BUTTON, timeout=3.0)
+            if isinstance(res, dict) and res.get("ok") and res.get("clicked"):
+                clicked_info = res
+                break
+            if isinstance(res, dict) and not res.get("waiting"):
+                return {
+                    "handled": True,
+                    "success": False,
+                    "error": res.get("error", "כפתור השליחה בצ׳אט המשובץ לא אותר"),
+                }
+
+        if clicked_info is None:
+            self._eval_chat_entry_js(entry, _JS_PRESS_ENTER_PROMPT, timeout=2.5)
+
+        verified = False
+        last_status: dict[str, Any] | None = None
+        for _ in range(8):
+            time.sleep(0.14)
+            chk = self._eval_chat_entry_js(entry, _JS_CHECK_SEND_STATUS, timeout=2.5)
+            if isinstance(chk, dict):
+                last_status = chk
+                if chk.get("running") or chk.get("draftLen") == 0:
+                    verified = True
+                    break
+
+        if not verified:
+            return {
+                "handled": True,
+                "success": False,
+                "error": (
+                    "ההודעה הוקלדה בצ׳אט המשובץ אך כפתור השליחה נשאר לא פעיל"
+                    if clicked_info is None
+                    else "נלחץ כפתור השליחה בצ׳אט המשובץ אך ההודעה לא נשלחה"
+                ),
+                "detail": last_status,
+            }
+
+        try:
+            if callable(on_bound_chat) and want_title:
+                on_bound_chat(want_title, bound_fp or clean_prompt[:140])
+        except Exception:
+            pass
+        return {
+            "handled": True,
+            "success": True,
+            "route": "docked_webview",
+            "account_id": acc_id,
+            "selected_chat_title": want_title or "__active__",
+            "chat_mode": mode,
+        }
+
     def sync_docked_trigger_chat(self, account_id: str, chat_title: str = "", chat_mode: str = "existing") -> None:
         if self._runtime is None or sys.platform != "win32":
             return
@@ -5922,10 +9223,23 @@ class WindowApi:
             self._exiting_done = True
         self._force_exit = True
         self._allow_bg_destroy = True
+        try:
+            self._voice_hook_stop.set()
+        except Exception:
+            pass
+        try:
+            self.untrack_agent_windows(clear_all=True, clear_claimed=True)
+        except Exception:
+            pass
 
         with self._split_lock:
             self._split_docked = False
-            split_entries = list(self._split_views.values())
+            split_entries = [ent for tlist in self._split_tabs.values() for ent in tlist]
+            for ent in self._split_views.values():
+                if ent not in split_entries:
+                    split_entries.append(ent)
+            self._split_tabs.clear()
+            self._split_active_tab.clear()
             self._split_views.clear()
         with self._chat_lock:
             self._chat_docked = False
@@ -5945,6 +9259,16 @@ class WindowApi:
                             wv.Dispose()
                     except Exception:
                         pass
+            try:
+                if self._voice_pill_timer is not None:
+                    self._voice_pill_timer.Stop()
+                    self._voice_pill_timer.Dispose()
+                    self._voice_pill_timer = None
+                if self._voice_pill_form is not None and not getattr(self._voice_pill_form, "IsDisposed", False):
+                    self._voice_pill_form.Dispose()
+                    self._voice_pill_form = None
+            except Exception:
+                pass
             try:
                 if self._tray_icon is not None:
                     self._tray_icon.Visible = False
@@ -6282,14 +9606,81 @@ def _cleanup_existing_cua_instances(port: int, base_dir: Path, profile_dir: Path
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             timeout=20,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         time.sleep(0.55)
     except Exception:
         pass
 
 
+def _handle_toast_uri_cli(uri_str: str) -> int:
+    try:
+        parsed = urllib.parse.urlparse(str(uri_str or "").strip())
+        qs = urllib.parse.parse_qs(parsed.query)
+        port_raw = (qs.get("port") or [""])[0]
+        port = int(port_raw) if str(port_raw).isdigit() else int(load_config().port)
+        action_host = (parsed.netloc or parsed.path.strip("/") or "").strip().lower()
+        if action_host == "confirm":
+            cid = str((qs.get("id") or [""])[0] or "").strip()
+            conf_raw = str((qs.get("confirmed") or ["0"])[0] or "").strip().lower()
+            confirmed = conf_raw in ("1", "true", "yes")
+            if cid:
+                payload = json.dumps({
+                    "action": "confirm_action",
+                    "confirmation_id": cid,
+                    "confirmed": confirmed,
+                }).encode("utf-8")
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/ui/control",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=3.5) as _resp:
+                    _resp.read()
+        elif action_host == "open":
+            _wake_existing_instance(port)
+    except Exception:
+        pass
+    return 0
+
+
+def _disable_windows_power_throttling() -> None:
+    """Prevent Windows 11 Efficiency Mode / EcoQoS from throttling triggers while minimized or in tray."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+            _fields_ = [
+                ("Version", ctypes.c_ulong),
+                ("ControlMask", ctypes.c_ulong),
+                ("StateMask", ctypes.c_ulong),
+            ]
+
+        state = _PROCESS_POWER_THROTTLING_STATE()
+        state.Version = 1
+        state.ControlMask = 0x1  # PROCESS_POWER_THROTTLING_EXECUTION_SPEED
+        state.StateMask = 0x0    # Explicitly opt out of throttling
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = ctypes.c_void_p
+        k32.SetProcessInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_ulong]
+        k32.SetProcessInformation.restype = ctypes.c_int
+        k32.SetProcessInformation(k32.GetCurrentProcess(), 4, ctypes.byref(state), ctypes.sizeof(state))
+    except Exception:
+        pass
+
+
 def main() -> int:
     multiprocessing.freeze_support()
+    _disable_windows_power_throttling()
+    if sys.platform == "win32":
+        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", WindowApi._build_webview2_browser_args())
+    if "--toast-uri" in sys.argv[1:]:
+        idx = sys.argv.index("--toast-uri")
+        uri_val = sys.argv[idx + 1] if (idx + 1) < len(sys.argv) else ""
+        return _handle_toast_uri_cli(uri_val)
     if "--cloud-auth-window" in sys.argv[1:]:
         sys.argv = [sys.argv[0], *[arg for arg in sys.argv[1:] if arg != "--cloud-auth-window"]]
         from .cloud_auth_window import main as _cloud_auth_main
@@ -6390,6 +9781,64 @@ def main() -> int:
             "background_color": init_bg,
             "text_select": True,
         }
+        def _patch_edgechromium_bg_args() -> None:
+            if sys.platform != "win32":
+                return
+            try:
+                import webview.platforms.edgechromium as _ec  # type: ignore
+                if getattr(_ec.EdgeChrome, "_gc_bg_args_patched", False):
+                    return
+                _orig_edge_init = _ec.EdgeChrome.__init__
+
+                def _gc_edge_init(self_ec: Any, form: Any, win_obj: Any, cache_dir: Any) -> None:
+                    try:
+                        self_ec.pywebview_window = win_obj
+                        self_ec.webview = _ec.WebView2()
+                        props = _ec.CoreWebView2CreationProperties()
+                        rt_path = _ec.webview_settings.get("WEBVIEW2_RUNTIME_PATH")
+                        if rt_path:
+                            rt_s = str(rt_path)
+                            if not os.path.isabs(rt_s):
+                                rt_s = os.path.join(_ec.get_app_root(), rt_s)
+                            if os.path.exists(rt_s):
+                                props.BrowserExecutableFolder = rt_s
+                        props.UserDataFolder = cache_dir
+                        self_ec.user_data_folder = props.UserDataFolder
+                        props.set_IsInPrivateModeEnabled(_ec._state["private_mode"])
+                        props.AdditionalBrowserArguments = WindowApi._build_webview2_browser_args()
+                        self_ec.webview.CreationProperties = props
+                        self_ec.form = form
+                        form.Controls.Add(self_ec.webview)
+                        self_ec.js_results = {}
+                        self_ec.js_result_semaphore = _ec.Semaphore(0)
+                        self_ec.webview.Dock = _ec.WinForms.DockStyle.Fill
+                        self_ec.webview.BringToFront()
+                        self_ec.webview.CoreWebView2InitializationCompleted += self_ec.on_webview_ready
+                        self_ec.webview.NavigationStarting += self_ec.on_navigation_start
+                        self_ec.webview.NavigationCompleted += self_ec.on_navigation_completed
+                        self_ec.webview.WebMessageReceived += self_ec.on_script_notify
+                        self_ec.syncContextTaskScheduler = _ec.TaskScheduler.FromCurrentSynchronizationContext()
+                        self_ec.webview.DefaultBackgroundColor = _ec.Color.FromArgb(
+                            255,
+                            int(win_obj.background_color.lstrip("#")[0:2], 16),
+                            int(win_obj.background_color.lstrip("#")[2:4], 16),
+                            int(win_obj.background_color.lstrip("#")[4:6], 16),
+                        )
+                        if win_obj.transparent:
+                            self_ec.webview.DefaultBackgroundColor = _ec.Color.Transparent
+                        self_ec.url = None
+                        self_ec.ishtml = False
+                        self_ec.html = _ec.DEFAULT_HTML
+                        self_ec.webview.EnsureCoreWebView2Async(None)
+                    except Exception:
+                        _orig_edge_init(self_ec, form, win_obj, cache_dir)
+
+                _ec.EdgeChrome.__init__ = _gc_edge_init
+                setattr(_ec.EdgeChrome, "_gc_bg_args_patched", True)
+            except Exception:
+                pass
+
+        _patch_edgechromium_bg_args()
         window = webview.create_window("Gemini Control", **create_kw)
         api.attach(window)
         _configure_webview2_permissions(window, allow_accel=True)

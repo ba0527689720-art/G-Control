@@ -12,7 +12,9 @@ import requests
 import webview  # type: ignore
 
 from .cloud_relay import normalize_server_url, watch_account_switch, watch_webview_auth
-from .config import load_config, resolve_app_asset
+from .config import configure_system_ssl, load_config, resolve_app_asset
+
+configure_system_ssl()
 
 
 def _bring_to_front_win32(win) -> None:

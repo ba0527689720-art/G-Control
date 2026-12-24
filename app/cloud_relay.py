@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
+import struct
 import sys
 import threading
 import time
@@ -16,7 +18,69 @@ from typing import Any, Callable
 
 import requests
 
-from .config import ServerConfig
+from .config import ServerConfig, configure_system_ssl
+
+configure_system_ssl()
+
+BINARY_MAGIC = b"CUAB"
+
+
+def encode_cuab_frame(header_obj: dict[str, Any], payload: bytes = b"") -> bytes:
+    hdr_bytes = json.dumps(header_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return BINARY_MAGIC + struct.pack(">I", len(hdr_bytes)) + hdr_bytes + payload
+
+
+def _extract_binary_result(res: Any) -> tuple[Any, bytes | None, dict[str, Any] | None]:
+    """Extract large screenshot or media bytes from an action result for binary CUAB framing."""
+    if not isinstance(res, dict):
+        return res, None, None
+
+    b64 = res.get("screenshotBase64") or res.get("screenshot")
+    file_path = res.get("screenshot_file_path")
+    images = res.get("images") if isinstance(res.get("images"), list) else None
+    mime_type = "image/png"
+    if images and isinstance(images[0], dict):
+        mime_type = str(images[0].get("mime_type") or mime_type)
+
+    raw_bytes: bytes | None = None
+    if isinstance(file_path, str) and file_path.strip():
+        try:
+            p = Path(file_path)
+            if p.is_file():
+                raw_bytes = p.read_bytes()
+        except Exception:
+            raw_bytes = None
+    if raw_bytes is None and isinstance(b64, str) and len(b64) > 128:
+        try:
+            raw_bytes = base64.b64decode(b64)
+        except Exception:
+            raw_bytes = None
+
+    if raw_bytes:
+        if raw_bytes.startswith(b"\xff\xd8\xff"):
+            mime_type = "image/jpeg"
+        elif raw_bytes.startswith(b"\x89PNG"):
+            mime_type = "image/png"
+        clean_res = {k: v for k, v in res.items() if k not in ("screenshot", "screenshotBase64", "images")}
+        return clean_res, raw_bytes, {"kind": "screenshot", "mimeType": mime_type}
+
+    if res.get("is_media") and isinstance(res.get("mediaBase64"), str) and res.get("mediaBase64"):
+        try:
+            m_bytes = base64.b64decode(res["mediaBase64"])
+            if m_bytes:
+                clean_res = {k: v for k, v in res.items() if k != "mediaBase64"}
+                meta = {
+                    "kind": "media",
+                    "extension": str(res.get("extension") or ""),
+                    "filename": str(res.get("filename") or ""),
+                    "mimeType": str(res.get("mimeType") or "application/octet-stream"),
+                    "mediaKind": str(res.get("mediaKind") or "media"),
+                }
+                return clean_res, m_bytes, meta
+        except Exception:
+            pass
+
+    return res, None, None
 
 
 def normalize_server_url(raw: str | None) -> str:
@@ -553,11 +617,15 @@ class CloudRelayManager:
         execute_fn: Callable[[str, dict[str, Any]], dict[str, Any]],
         pc_info_fn: Callable[[], dict[str, Any]],
         log_fn: Callable[[str], None],
+        on_connected_fn: Callable[[str], None] | None = None,
+        on_binary_capability_fn: Callable[[str, bool | None], None] | None = None,
     ):
         self.cfg = cfg
         self._execute_fn = execute_fn
         self._pc_info_fn = pc_info_fn
         self._log = log_fn
+        self._on_connected_fn = on_connected_fn
+        self._on_binary_capability_fn = on_binary_capability_fn
         self.cookie_store = CloudCookieStore(cfg.cloud_auth_file)
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cloud-act")
 
@@ -857,6 +925,9 @@ class CloudRelayManager:
         send_lock = asyncio.Lock()
         ws_to = max(3.0, float(open_timeout))
 
+        configure_system_ssl()
+        ws_supports_binary = False
+        probe_pending = False
         try:
             async with websockets.connect(
                 ws_url,
@@ -866,6 +937,7 @@ class CloudRelayManager:
                 open_timeout=ws_to,
                 ping_interval=15,
                 ping_timeout=15,
+                compression=None,
             ) as ws:
                 if stop_ev.is_set():
                     return "stopped"
@@ -903,14 +975,44 @@ class CloudRelayManager:
                             self.last_ping_at = now
                     self._reg_event.set()
                     self._log(f"חובר ישירות לשרת הענן (WebSocket): {origin}")
+                    if callable(self._on_connected_fn):
+                        try:
+                            self._on_connected_fn(origin)
+                        except Exception:
+                            pass
+                    if reg_msg.get("binaryFrames"):
+                        ws_supports_binary = True
+                        if callable(self._on_binary_capability_fn):
+                            try:
+                                self._on_binary_capability_fn(origin, True)
+                            except Exception:
+                                pass
+                    else:
+                        probe_pending = True
+                        try:
+                            await ws.send(encode_cuab_frame({
+                                "type": "PC_PING",
+                                "binaryProbe": True,
+                                "pcInfo": pc_info,
+                            }))
+                        except Exception:
+                            probe_pending = False
 
                 last_rx_at = time.time()
 
                 async def _heartbeat() -> None:
+                    nonlocal probe_pending
                     while not stop_ev.is_set():
                         await asyncio.sleep(10.0)
                         if stop_ev.is_set():
                             return
+                        if probe_pending:
+                            probe_pending = False
+                            if callable(self._on_binary_capability_fn):
+                                try:
+                                    self._on_binary_capability_fn(origin, False)
+                                except Exception:
+                                    pass
                         if (time.time() - last_rx_at) > 32.0:
                             self._log("חיבור WebSocket לענן אינו מגיב — מאתחל חיבור מחדש...")
                             try:
@@ -950,6 +1052,21 @@ class CloudRelayManager:
                         res = {"success": False, "error": str(exc)}
                     with self._lock:
                         self.commands_executed += 1
+                    if ws_supports_binary:
+                        clean_res, raw_bytes, bin_meta = _extract_binary_result(res)
+                        if raw_bytes is not None and bin_meta is not None:
+                            frame = encode_cuab_frame(
+                                {
+                                    "type": "PC_ACTION_RESULT",
+                                    "actionId": action_id,
+                                    "result": clean_res,
+                                    "_binaryMeta": bin_meta,
+                                },
+                                raw_bytes,
+                            )
+                            async with send_lock:
+                                await ws.send(frame)
+                            return
                     payload = {
                         "type": "PC_ACTION_RESULT",
                         "actionId": action_id,
@@ -976,6 +1093,14 @@ class CloudRelayManager:
                             in_flight.add(t)
                             t.add_done_callback(in_flight.discard)
                         elif mtype == "PC_PONG":
+                            if probe_pending:
+                                probe_pending = False
+                                ws_supports_binary = True
+                                if callable(self._on_binary_capability_fn):
+                                    try:
+                                        self._on_binary_capability_fn(origin, True)
+                                    except Exception:
+                                        pass
                             with self._lock:
                                 if gen == self._gen:
                                     self.last_ping_at = time.time()

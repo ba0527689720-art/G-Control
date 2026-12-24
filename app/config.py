@@ -11,9 +11,33 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "2.0.2"
+APP_VERSION = "2.0.3"
 APP_NAME = "Gemini Control"
 UPDATE_URL = "https://api.github.com/repos/ba0527689720-art/G-Control/releases/latest"
+UPDATE_WEB_LATEST_URL = "https://github.com/ba0527689720-art/G-Control/releases/latest"
+CONTAINER_REPO_URL = "https://github.com/fffi87/G.C"
+CONTAINER_ATOM_URL = "https://github.com/fffi87/G.C/commits/main.atom"
+CONTAINER_RAW_BASE = "https://raw.githubusercontent.com/fffi87/G.C/main"
+
+_SSL_CONFIGURED = False
+
+
+def configure_system_ssl() -> bool:
+    """Inject Windows/OS native root & intermediate CAs (NetFree / proxies) into ssl."""
+    global _SSL_CONFIGURED
+    if _SSL_CONFIGURED:
+        return True
+    try:
+        import truststore  # type: ignore
+
+        truststore.inject_into_ssl()
+        _SSL_CONFIGURED = True
+        return True
+    except Exception:
+        return False
+
+
+configure_system_ssl()
 
 
 def get_app_base_dir() -> Path:
@@ -204,7 +228,14 @@ class ServerConfig:
     auto_start_windows: bool = False
     minimize_to_tray: bool = True
     auto_close_agent_browser: bool = False
+    focus_steal_policy: str = "ask"  # "ask" | "allow" | "block"
+    task_complete_notify: bool = True
+    agent_background_launch: bool = True
     onboarding_completed: bool = False
+    voice_hotkey_enabled: bool = True
+    voice_hotkey_key: str = "ctrl_double"
+    voice_send_delay_ms: int = 1500
+    voice_hotkey_global: bool = True
 
     def ensure_directories(self) -> None:
         for d in (
@@ -239,7 +270,14 @@ class ServerConfig:
             "auto_start_windows": bool(self.auto_start_windows),
             "minimize_to_tray": bool(self.minimize_to_tray),
             "auto_close_agent_browser": bool(self.auto_close_agent_browser),
+            "focus_steal_policy": self.focus_steal_policy if self.focus_steal_policy in ("ask", "allow", "block") else "ask",
+            "task_complete_notify": bool(self.task_complete_notify),
+            "agent_background_launch": bool(self.agent_background_launch),
             "onboarding_completed": bool(self.onboarding_completed),
+            "voice_hotkey_enabled": bool(self.voice_hotkey_enabled),
+            "voice_hotkey_key": str(self.voice_hotkey_key or "ctrl_double"),
+            "voice_send_delay_ms": max(500, min(4000, int(self.voice_send_delay_ms or 1500))),
+            "voice_hotkey_global": bool(self.voice_hotkey_global),
         }
 
 
@@ -273,7 +311,14 @@ def save_config(cfg: ServerConfig) -> Path:
         "auto_start_windows": bool(cfg.auto_start_windows),
         "minimize_to_tray": bool(cfg.minimize_to_tray),
         "auto_close_agent_browser": bool(cfg.auto_close_agent_browser),
+        "focus_steal_policy": cfg.focus_steal_policy if cfg.focus_steal_policy in ("ask", "allow", "block") else "ask",
+        "task_complete_notify": bool(cfg.task_complete_notify),
+        "agent_background_launch": bool(cfg.agent_background_launch),
         "onboarding_completed": bool(cfg.onboarding_completed),
+        "voice_hotkey_enabled": bool(cfg.voice_hotkey_enabled),
+        "voice_hotkey_key": str(cfg.voice_hotkey_key or "ctrl_double"),
+        "voice_send_delay_ms": max(500, min(4000, int(cfg.voice_send_delay_ms or 1500))),
+        "voice_hotkey_global": bool(cfg.voice_hotkey_global),
     })
     cfg_path.write_text(json.dumps(existing, indent=2, ensure_ascii=False), encoding="utf-8")
     return cfg_path
@@ -303,7 +348,14 @@ def load_config(port_override: int | None = None) -> ServerConfig:
     auto_start_windows = False
     minimize_to_tray = True
     auto_close_agent_browser = False
+    focus_steal_policy = "ask"
+    task_complete_notify = True
+    agent_background_launch = True
     onboarding_completed = False
+    voice_hotkey_enabled = True
+    voice_hotkey_key = "ctrl_double"
+    voice_send_delay_ms = 1500
+    voice_hotkey_global = True
 
     if cfg_path.exists():
         try:
@@ -347,8 +399,22 @@ def load_config(port_override: int | None = None) -> ServerConfig:
                     minimize_to_tray = bool(raw["minimize_to_tray"])
                 if "auto_close_agent_browser" in raw:
                     auto_close_agent_browser = bool(raw["auto_close_agent_browser"])
+                if str(raw.get("focus_steal_policy") or "").strip().lower() in ("ask", "allow", "block"):
+                    focus_steal_policy = str(raw.get("focus_steal_policy")).strip().lower()
+                if "task_complete_notify" in raw:
+                    task_complete_notify = bool(raw["task_complete_notify"])
+                if "agent_background_launch" in raw:
+                    agent_background_launch = bool(raw["agent_background_launch"])
                 if "onboarding_completed" in raw:
                     onboarding_completed = bool(raw["onboarding_completed"])
+                if "voice_hotkey_enabled" in raw:
+                    voice_hotkey_enabled = bool(raw["voice_hotkey_enabled"])
+                if str(raw.get("voice_hotkey_key") or "").strip():
+                    voice_hotkey_key = str(raw["voice_hotkey_key"]).strip()[:64]
+                if raw.get("voice_send_delay_ms") is not None:
+                    voice_send_delay_ms = max(500, min(4000, int(raw["voice_send_delay_ms"])))
+                if "voice_hotkey_global" in raw:
+                    voice_hotkey_global = bool(raw["voice_hotkey_global"])
         except Exception:
             pass
 
@@ -403,7 +469,14 @@ def load_config(port_override: int | None = None) -> ServerConfig:
         auto_start_windows=auto_start_windows,
         minimize_to_tray=minimize_to_tray,
         auto_close_agent_browser=auto_close_agent_browser,
+        focus_steal_policy=focus_steal_policy,
+        task_complete_notify=task_complete_notify,
+        agent_background_launch=agent_background_launch,
         onboarding_completed=onboarding_completed,
+        voice_hotkey_enabled=voice_hotkey_enabled,
+        voice_hotkey_key=voice_hotkey_key,
+        voice_send_delay_ms=voice_send_delay_ms,
+        voice_hotkey_global=voice_hotkey_global,
     )
     cfg.ensure_directories()
     if prefs_applied or not cfg_path.exists():
