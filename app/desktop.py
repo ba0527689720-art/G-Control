@@ -27,7 +27,7 @@ from .config import configure_system_ssl, get_app_base_dir, load_config, resolve
 configure_system_ssl()
 from .server import start_embedded_server
 
-DEFAULT_TEMPLATE_STUDIO_URL = "https://ai.studio/apps/5d297ebc-b5e7-42b2-9e1c-bf01c7977983"
+DEFAULT_TEMPLATE_STUDIO_URL = "https://ai.studio/apps/2e9a19fa-43b5-4765-8f32-3cb74f5c9aaf"
 
 
 def _configure_webview2_permissions(win: Any, allow_accel: bool = True) -> None:
@@ -1064,6 +1064,10 @@ class WindowApi:
                 pass
 
         threading.Thread(target=_remove, daemon=True, name="win-toast-rm").start()
+        try:
+            self._eval_main_js_async("if (typeof refreshState === 'function') refreshState();")
+        except Exception:
+            pass
 
     def _show_actionable_windows_toast(self, *, cid: str, title: str, body: str) -> bool:
         if sys.platform != "win32" or not cid:
@@ -1141,12 +1145,17 @@ class WindowApi:
         kind = str(conf.get("kind") or "safe_mode").strip().lower()
         tool_name = str(conf.get("tool_name") or "פעולה").strip()
         hint = str(conf.get("hint") or "").strip()
-        title = (
-            "Gemini Control - אישור מעבר לחזית (פוקוס)"
-            if kind == "focus_steal"
-            else "Gemini Control - נדרש אישור במצב בטוח"
-        )
+        if kind == "focus_steal":
+            title = "Gemini Control - אישור מעבר לחזית (פוקוס)"
+        elif kind == "browser_consent":
+            title = "Gemini Control - הדפדפן ממתין לאישור חיבור"
+        else:
+            title = "Gemini Control - נדרש אישור במצב בטוח"
         body = f"כלי: {tool_name}" + (f"\n{hint[:200]}" if hint else "\nלחץ אשר או דחה.")
+        try:
+            self._eval_main_js_async("if (typeof refreshState === 'function') refreshState();")
+        except Exception:
+            pass
 
         def _show_on_ui() -> None:
             shown_toast = False
@@ -1275,6 +1284,9 @@ class WindowApi:
         "TaskListThumbnailWnd",
         "TopLevelWindowForOverflowXamlIsland",
         "Windows.UI.Core.CoreWindow",
+        "Xaml_WindowedPopupClass",
+        "XamlExplorerHostIslandWindow",
+        "Windows.UI.Input.InputSite.WindowClass",
         "Shell_InputSwitchTopLevelWindow",
         "#32768",
         "SysShadow",
@@ -1286,8 +1298,6 @@ class WindowApi:
         "TaskListThumbnailWnd",
         "MultitaskingViewFrame",
         "TaskSwitcherWnd",
-        "XamlExplorerHostIslandWindow",
-        "Windows.UI.Core.CoreWindow",
     }
 
     @staticmethod
@@ -1409,18 +1419,20 @@ class WindowApi:
 
             user32 = ctypes.windll.user32
             kernel32 = ctypes.windll.kernel32
-            if not user32.IsWindow(prev_fg) or not user32.IsWindowVisible(prev_fg):
+            h_prev = ctypes.c_void_p(int(prev_fg))
+            if not user32.IsWindow(h_prev) or not user32.IsWindowVisible(h_prev):
                 return
-            if user32.IsIconic(prev_fg):
+            if user32.IsIconic(h_prev):
                 return
             cur_fg = int(user32.GetForegroundWindow() or 0)
             if cur_fg == prev_fg:
                 return
-            if user32.SetForegroundWindow(prev_fg):
+            if user32.SetForegroundWindow(h_prev):
                 if int(user32.GetForegroundWindow() or 0) == prev_fg:
                     return
-            tid_cur = int(user32.GetWindowThreadProcessId(cur_fg, None) or 0) if cur_fg else 0
-            tid_tgt = int(user32.GetWindowThreadProcessId(prev_fg, None) or 0)
+            h_cur = ctypes.c_void_p(int(cur_fg)) if cur_fg else ctypes.c_void_p(0)
+            tid_cur = int(user32.GetWindowThreadProcessId(h_cur, None) or 0) if cur_fg else 0
+            tid_tgt = int(user32.GetWindowThreadProcessId(h_prev, None) or 0)
             tid_me = int(kernel32.GetCurrentThreadId() or 0)
             attached_cur = False
             attached_tgt = False
@@ -1429,8 +1441,8 @@ class WindowApi:
                     attached_cur = bool(user32.AttachThreadInput(tid_me, tid_cur, True))
                 if tid_tgt and tid_tgt != tid_me:
                     attached_tgt = bool(user32.AttachThreadInput(tid_me, tid_tgt, True))
-                user32.BringWindowToTop(prev_fg)
-                user32.SetForegroundWindow(prev_fg)
+                user32.BringWindowToTop(h_prev)
+                user32.SetForegroundWindow(h_prev)
             finally:
                 if attached_tgt:
                     try:
@@ -1537,14 +1549,14 @@ class WindowApi:
             import ctypes
 
             user32 = ctypes.windll.user32
-            # Alt+Tab gesture
-            if ((user32.GetAsyncKeyState(0x12) & 0x8001) != 0) and ((user32.GetAsyncKeyState(0x09) & 0x8001) != 0):
+            # Alt+Tab gesture (physical down only, never stale 0x01 latch)
+            if ((user32.GetAsyncKeyState(0x12) & 0x8000) != 0) and ((user32.GetAsyncKeyState(0x09) & 0x8000) != 0):
                 return True
-            # Win key gesture (Win+Tab, Win+1..9 taskbar switch)
-            if ((user32.GetAsyncKeyState(0x5B) & 0x8001) != 0) or ((user32.GetAsyncKeyState(0x5C) & 0x8001) != 0):
+            # Win key gesture (Win+Tab, Win+1..9 taskbar switch; ignore Win+Shift+S Snipping Tool etc.)
+            if (((user32.GetAsyncKeyState(0x5B) & 0x8000) != 0) or ((user32.GetAsyncKeyState(0x5C) & 0x8000) != 0)) and ((user32.GetAsyncKeyState(0x10) & 0x8000) == 0):
                 return True
             # Taskbar, thumbnail preview, or Windows 11 switcher click
-            if (user32.GetAsyncKeyState(0x01) & 0x8001) != 0:
+            if (user32.GetAsyncKeyState(0x01) & 0x8000) != 0:
                 class _POINT(ctypes.Structure):
                     _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
                 pt = _POINT()
@@ -1828,9 +1840,6 @@ class WindowApi:
             return []
         import ctypes
         user32 = ctypes.windll.user32
-        fg_before, rows = self._enum_visible_windows_ordered()
-        main_hwnd = self._main_window_hwnd()
-        self_pid = os.getpid()
         pid_set = {int(p) for p in (pids or ()) if p}
         hwnd_set = {int(h) for h in (hwnds or ()) if h}
         before_set = {int(h) for h in (before_hwnds or ()) if h}
@@ -1838,6 +1847,16 @@ class WindowApi:
             claimed = set(self._agent_user_claimed_hwnds)
             launched_h = set(self._agent_launched_hwnds)
             launched_p = set(self._agent_launched_pids)
+        if require_launched and not launched_h and not launched_p:
+            return []
+        if not launched_h and not launched_p and not pid_set:
+            if not hwnd_set:
+                return []
+            if not any(bool(user32.IsWindow(h) and user32.IsIconic(h)) for h in hwnd_set if h not in claimed and h not in before_set):
+                return []
+        fg_before, rows = self._enum_visible_windows_ordered()
+        main_hwnd = self._main_window_hwnd()
+        self_pid = os.getpid()
         targets: list[int] = []
         for hwnd, pid, _owner, cname, _area in rows:
             if not hwnd or pid == self_pid or hwnd == main_hwnd or hwnd in claimed or hwnd in before_set:
@@ -1884,6 +1903,19 @@ class WindowApi:
         clear_claimed: bool = False,
         claim: bool = False,
     ) -> None:
+        clean_pids = {int(p) for p in (pids or ()) if p}
+        clean_h = {int(h) for h in (hwnds or ()) if h}
+        resolved_pid_hwnds: set[int] = set()
+        if (not clear_all) and clean_pids and sys.platform == "win32":
+            try:
+                _fg, _rows = self._enum_visible_windows_ordered()
+                main_h = self._main_window_hwnd()
+                self_pid = os.getpid()
+                for _h, _p, _o, _c, _a in _rows:
+                    if _h and _h != main_h and _p and _p != self_pid and _p in clean_pids:
+                        resolved_pid_hwnds.add(int(_h))
+            except Exception:
+                pass
         with self._agent_guard_lock:
             if clear_all:
                 self._agent_tracked_pids.clear()
@@ -1904,15 +1936,1585 @@ class WindowApi:
                     self._agent_launched_pids.clear()
                     self._agent_launched_hwnds.clear()
                 return
-            if pids:
-                self._agent_tracked_pids.difference_update(int(p) for p in pids if p)
-            if hwnds:
-                clean_h = {int(h) for h in hwnds if h}
-                self._agent_tracked_hwnds.difference_update(clean_h)
-                self._agent_claimed_focus_watch_hwnds.difference_update(clean_h)
-                self._agent_guard_yielded_hwnds.update(clean_h)
+            all_h = clean_h | resolved_pid_hwnds
+            if clean_pids:
+                self._agent_tracked_pids.difference_update(clean_pids)
+            if all_h:
+                self._agent_tracked_hwnds.difference_update(all_h)
+                self._agent_claimed_focus_watch_hwnds.difference_update(all_h)
+                self._agent_guard_yielded_hwnds.update(all_h)
                 if claim:
-                    self._agent_user_claimed_hwnds.update(clean_h)
+                    self._agent_user_claimed_hwnds.update(all_h)
+            if claim and self._agent_guard_inflight <= 0:
+                self._agent_guard_active_until = 0.0
+                self._agent_guard_discover_until = 0.0
+                if clean_h:
+                    self._agent_guard_prev_fg = next(iter(clean_h))
+
+    def bring_window_to_foreground_for_agent(
+        self,
+        *,
+        pids: set[int] | None = None,
+        hwnds: set[int] | None = None,
+        allow_main: bool = False,
+    ) -> dict[str, Any]:
+        """Reliably restore (if minimized), claim, and bring an approved target window to OS foreground."""
+        if sys.platform != "win32":
+            return {"target_hwnd": 0, "foreground_hwnd": 0, "is_foreground": False}
+        import ctypes
+        import ctypes.wintypes as wt
+
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        is_real_ctypes = isinstance(getattr(user32, "IsWindow", None), ctypes._CFuncPtr)
+
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val)) if is_real_ctypes else int(val)
+
+        clean_pids = {int(p) for p in (pids or ()) if p}
+        clean_hwnds = {int(h) for h in (hwnds or ()) if h}
+        main_hwnd = self._main_window_hwnd()
+        self_pid = os.getpid()
+
+        target_hwnd = 0
+        for h in sorted(clean_hwnds):
+            if h and (allow_main or h != main_hwnd) and user32.IsWindow(_hp(h)):
+                target_hwnd = h
+                break
+
+        if not target_hwnd and clean_pids:
+            _fg, rows = self._enum_visible_windows_ordered()
+            best_score = (-1, -1)
+            for h, p, owner, cname, area in rows:
+                if not h or h == main_hwnd or p == self_pid or p not in clean_pids:
+                    continue
+                if cname in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(h, cname, user32) or self._is_window_cloaked(h):
+                    continue
+                score = (1 if not owner else 0, int(area or 0))
+                if score > best_score:
+                    best_score = score
+                    target_hwnd = int(h)
+
+        if not target_hwnd:
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            return {"target_hwnd": 0, "foreground_hwnd": cur_fg, "is_foreground": False}
+
+        if target_hwnd != main_hwnd:
+            self.untrack_agent_windows(pids=clean_pids, hwnds={target_hwnd}, claim=True)
+
+        class _GUITHREADINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wt.DWORD), ("flags", wt.DWORD),
+                ("hwndActive", wt.HWND), ("hwndFocus", wt.HWND),
+                ("hwndCapture", wt.HWND), ("hwndMenuOwner", wt.HWND),
+                ("hwndMoveSize", wt.HWND), ("hwndCaret", wt.HWND),
+                ("rcCaret", wt.RECT),
+            ]
+
+        def _is_fg_on_target(fg_h: int) -> bool:
+            if not fg_h:
+                return False
+            if fg_h == target_hwnd:
+                return True
+            try:
+                if int(user32.GetAncestor(_hp(fg_h), 2) or 0) == target_hwnd:
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def _is_transient_toast_fg(fg_h: int) -> bool:
+            if not fg_h:
+                return False
+            try:
+                cb = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(_hp(fg_h), cb, 128)
+                cn = str(cb.value or "")
+                if cn in ("Windows.UI.Core.CoreWindow", "Shell_TrayWnd", "NotifyIconOverflowWindow", "TaskListThumbnailWnd"):
+                    return True
+            except Exception:
+                pass
+            return False
+
+        def _force_fg_step(use_alt_fallback: bool = False) -> int:
+            if user32.IsIconic(_hp(target_hwnd)):
+                user32.ShowWindow(_hp(target_hwnd), 9)  # SW_RESTORE
+            elif not user32.IsWindowVisible(_hp(target_hwnd)):
+                user32.ShowWindow(_hp(target_hwnd), 5)  # SW_SHOW
+            try:
+                user32.AllowSetForegroundWindow(ctypes.c_uint(0xFFFFFFFF) if is_real_ctypes else -1)
+                if hasattr(user32, "LockSetForegroundWindow"):
+                    user32.LockSetForegroundWindow(2)  # LSFW_UNLOCK
+            except Exception:
+                pass
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            tid_cur = int(user32.GetWindowThreadProcessId(_hp(cur_fg), None) or 0) if cur_fg else 0
+            tid_tgt = int(user32.GetWindowThreadProcessId(_hp(target_hwnd), None) or 0)
+            tid_me = int(kernel32.GetCurrentThreadId() or 0)
+            tid_focus = 0
+            if tid_cur:
+                try:
+                    gti = _GUITHREADINFO()
+                    gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
+                    if user32.GetGUIThreadInfo(tid_cur, ctypes.byref(gti)) and gti.hwndFocus:
+                        tid_focus = int(user32.GetWindowThreadProcessId(_hp(int(gti.hwndFocus)), None) or 0)
+                except Exception:
+                    tid_focus = 0
+
+            attach_tids: list[int] = []
+            for tid in (tid_cur, tid_focus, tid_tgt):
+                if tid and tid != tid_me and tid not in attach_tids:
+                    attach_tids.append(tid)
+
+            attached: list[int] = []
+            alt_held = False
+            try:
+                for tid in attach_tids:
+                    try:
+                        if user32.AttachThreadInput(tid_me, tid, True):
+                            attached.append(tid)
+                    except Exception:
+                        pass
+                if use_alt_fallback:
+                    try:
+                        # Hold VK_MENU down across SetForegroundWindow to bypass OS foreground lock
+                        user32.keybd_event(0x12, 0x38, 1, 0)
+                        alt_held = True
+                    except Exception:
+                        alt_held = False
+                SWP_FLAGS = 0x0002 | 0x0001 | 0x0040  # NOMOVE | NOSIZE | SHOWWINDOW
+                SWP_Z_ONLY = 0x0002 | 0x0001 | 0x0010  # NOMOVE | NOSIZE | NOACTIVATE
+                h_top = ctypes.c_void_p(0) if is_real_ctypes else 0
+                if use_alt_fallback:
+                    h_topmost = ctypes.c_void_p(-1) if is_real_ctypes else -1
+                    h_notopmost = ctypes.c_void_p(-2) if is_real_ctypes else -2
+                    user32.SetWindowPos(_hp(target_hwnd), h_topmost, 0, 0, 0, 0, SWP_Z_ONLY)
+                    user32.SetWindowPos(_hp(target_hwnd), h_notopmost, 0, 0, 0, 0, SWP_Z_ONLY)
+                user32.SetWindowPos(_hp(target_hwnd), h_top, 0, 0, 0, 0, SWP_FLAGS)
+                user32.BringWindowToTop(_hp(target_hwnd))
+                user32.SetForegroundWindow(_hp(target_hwnd))
+                if use_alt_fallback and not _is_fg_on_target(int(user32.GetForegroundWindow() or 0)):
+                    if hasattr(user32, "SwitchToThisWindow"):
+                        user32.SwitchToThisWindow(_hp(target_hwnd), True)
+                        user32.BringWindowToTop(_hp(target_hwnd))
+                        user32.SetForegroundWindow(_hp(target_hwnd))
+            finally:
+                if alt_held:
+                    try:
+                        user32.keybd_event(0x12, 0x38, 1 | 2, 0)
+                    except Exception:
+                        pass
+                for tid in reversed(attached):
+                    try:
+                        user32.AttachThreadInput(tid_me, tid, False)
+                    except Exception:
+                        pass
+            return int(user32.GetForegroundWindow() or 0)
+
+        def _try_ui_handoff_if_main_fg() -> None:
+            cur_fg_local = int(user32.GetForegroundWindow() or 0)
+            main_native = getattr(self._window, "native", None) if self._window is not None else None
+            cur_anc_local = int(user32.GetAncestor(_hp(cur_fg_local), 2) or 0) if cur_fg_local else 0
+            if main_native is not None and not getattr(main_native, "IsDisposed", False) and (
+                cur_fg_local == main_hwnd or (main_hwnd and cur_anc_local == main_hwnd)
+            ):
+                try:
+                    from System import Action  # type: ignore
+
+                    ev = threading.Event()
+                    def _ui_handoff() -> None:
+                        try:
+                            _force_fg_step(use_alt_fallback=False)
+                        except Exception:
+                            pass
+                        finally:
+                            ev.set()
+
+                    if getattr(main_native, "InvokeRequired", False):
+                        main_native.BeginInvoke(Action(_ui_handoff))
+                        ev.wait(timeout=0.45)
+                    else:
+                        _ui_handoff()
+                except Exception:
+                    pass
+
+        # If user just clicked a Windows Toast notification, wait briefly for Toast UI to dismiss
+        for _ in range(7):
+            _fg_chk = int(user32.GetForegroundWindow() or 0)
+            if not _is_transient_toast_fg(_fg_chk):
+                break
+            time.sleep(0.06)
+
+        _try_ui_handoff_if_main_fg()
+        actual_fg = int(user32.GetForegroundWindow() or 0)
+        if not _is_fg_on_target(actual_fg) or user32.IsIconic(_hp(target_hwnd)):
+            actual_fg = _force_fg_step(use_alt_fallback=False)
+        if not _is_fg_on_target(actual_fg):
+            actual_fg = _force_fg_step(use_alt_fallback=True)
+
+        # Re-verify briefly in case a fading Toast restored focus back to main_hwnd
+        if not _is_fg_on_target(actual_fg) or _is_transient_toast_fg(actual_fg):
+            time.sleep(0.16)
+            _try_ui_handoff_if_main_fg()
+            actual_fg = int(user32.GetForegroundWindow() or 0)
+            if not _is_fg_on_target(actual_fg):
+                actual_fg = _force_fg_step(use_alt_fallback=True)
+
+        self._guard_log(
+            f"bring_fg target={target_hwnd} actual_fg={actual_fg} is_fg={actual_fg == target_hwnd} claimed={sorted(self._agent_user_claimed_hwnds)}"
+        )
+        return {
+            "target_hwnd": target_hwnd,
+            "foreground_hwnd": actual_fg,
+            "is_foreground": actual_fg == target_hwnd,
+        }
+
+    @staticmethod
+    def _load_dotnet_uia() -> Any:
+        try:
+            import clr  # type: ignore
+            for dll in (
+                r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationClient.dll",
+                r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\UIAutomationTypes.dll",
+            ):
+                if os.path.exists(dll):
+                    clr.AddReference(dll)
+            import System.Windows.Automation as uia  # type: ignore
+            return uia
+        except Exception:
+            return None
+
+    def start_browser_consent_auto_approver(
+        self,
+        *,
+        pids: set[int] | None = None,
+        hwnds: set[int] | None = None,
+        max_wait_sec: float = 65.0,
+        require_user_decision: bool = False,
+        on_prompt_visible: Any = None,
+        on_dialog_closed: Any = None,
+        decision_event: threading.Event | None = None,
+        decision_holder: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Watch for Chrome/Edge remote-debugging consent modal in background, notify UI/Toast once visible, and approve/deny in background."""
+        stop_ev = threading.Event()
+        stats: dict[str, Any] = {
+            "clicked": False,
+            "denied": False,
+            "prompt_visible": False,
+            "closed_externally": False,
+            "method": "",
+            "button_name": "",
+            "dialog_hwnd": 0,
+            "user_claimed": False,
+            "background_pushed": False,
+        }
+        if sys.platform != "win32":
+            return {"stop_event": stop_ev, "thread": None, "stats": stats, "before_fg": 0, "target_hwnds": set(), "keep_bg": False}
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        main_hwnd = self._main_window_hwnd()
+        self_pid = os.getpid()
+        clean_pids = {int(p) for p in (pids or ()) if p}
+        clean_hwnds = {int(h) for h in (hwnds or ()) if h}
+
+        def _hp(val: int) -> Any:
+            return ctypes.c_void_p(int(val))
+
+        def _is_toast_or_shell(fg_h: int) -> bool:
+            if not fg_h:
+                return False
+            try:
+                cb = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(_hp(fg_h), cb, 128)
+                cn = str(cb.value or "")
+                if cn in self._IGNORED_BG_CLASSES:
+                    return True
+                if self._is_cua_overlay_window(int(fg_h), cn, user32) or self._is_window_cloaked(int(fg_h)):
+                    return True
+                return False
+            except Exception:
+                return False
+
+        # Drain stale key/mouse latches so prior UI/Toast click never falsely yields target window
+        try:
+            for _vk in (0x01, 0x02, 0x09, 0x12, 0x5B, 0x5C):
+                user32.GetAsyncKeyState(_vk)
+        except Exception:
+            pass
+
+        for _ in range(6):
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            if not _is_toast_or_shell(cur_fg):
+                break
+            time.sleep(0.06)
+
+        before_fg, before_rows = self._enum_visible_windows_ordered()
+        if _is_toast_or_shell(before_fg):
+            before_fg = 0
+            for _rh, _rp, _ro, _rc, _ra in before_rows:
+                if not _rh:
+                    continue
+                if _rp == self_pid and int(_rh) != int(main_hwnd or 0):
+                    continue
+                if _is_toast_or_shell(int(_rh)) or _rc in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(_rh, _rc, user32):
+                    continue
+                before_fg = int(_rh)
+                break
+        before_hwnds = {int(r[0]) for r in before_rows}
+        target_hwnds = {int(h) for h in clean_hwnds if h and int(h) != main_hwnd}
+        if not target_hwnds:
+            for h, p, _o, _c, _a in before_rows:
+                if p in clean_pids and h != main_hwnd and p != self_pid and int(h) != int(before_fg or 0):
+                    target_hwnds.add(int(h))
+
+        with self._agent_guard_lock:
+            self._agent_user_claimed_hwnds = {h for h in self._agent_user_claimed_hwnds if user32.IsWindow(h)}
+            already_claimed = any(h in self._agent_user_claimed_hwnds for h in target_hwnds)
+        keep_bg = bool(before_fg and before_fg not in target_hwnds and not already_claimed)
+        if already_claimed:
+            stats["user_claimed"] = True
+        self._guard_log(
+            f"[BROWSER-CONSENT] armed before_fg={before_fg} target_hwnds={sorted(target_hwnds)} keep_bg={keep_bg} already_claimed={already_claimed}"
+        )
+
+        ALLOW_EXACT = {
+            "allow", "allow debugging", "allow remote debugging", "ok", "got it",
+            "אפשר", "התר", "אישור", "זה בסדר", "הבנתי", "כן",
+        }
+        DENY_WORDS = {"cancel", "don't allow", "dont allow", "deny", "block", "ביטול", "אל תאפשר", "חסום", "סגור", "close", "לא"}
+        CTX_WORDS = ("remote debugging", "debugging", "devtools", "ניפוי", "באגים", "מרוחק", "inspect")
+
+        def _sendinput_click(cx: int, cy: int) -> bool:
+            class _PT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+            class _MOUSEINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("dx", ctypes.c_long),
+                    ("dy", ctypes.c_long),
+                    ("mouseData", ctypes.c_uint32),
+                    ("dwFlags", ctypes.c_uint32),
+                    ("time", ctypes.c_uint32),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+            class _KEYBDINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("wVk", ctypes.c_uint16),
+                    ("wScan", ctypes.c_uint16),
+                    ("dwFlags", ctypes.c_uint32),
+                    ("time", ctypes.c_uint32),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+            class _UNION(ctypes.Union):
+                _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
+            class _INPUT(ctypes.Structure):
+                _fields_ = [("type", ctypes.c_uint32), ("u", _UNION)]
+
+            old_pt = _PT()
+            has_old = bool(user32.GetCursorPos(ctypes.byref(old_pt)))
+            try:
+                user32.SetCursorPos(int(cx), int(cy))
+                time.sleep(0.025)
+                vx = int(user32.GetSystemMetrics(76) or 0)  # SM_XVIRTUALSCREEN
+                vy = int(user32.GetSystemMetrics(77) or 0)  # SM_YVIRTUALSCREEN
+                vw = int(user32.GetSystemMetrics(78) or user32.GetSystemMetrics(0) or 1920)
+                vh = int(user32.GetSystemMetrics(79) or user32.GetSystemMetrics(1) or 1080)
+                abs_x = max(0, min(65535, int(((cx - vx) * 65535) / max(1, vw - 1))))
+                abs_y = max(0, min(65535, int(((cy - vy) * 65535) / max(1, vh - 1))))
+                MOUSEEVENTF_MOVE = 0x0001
+                MOUSEEVENTF_LEFTDOWN = 0x0002
+                MOUSEEVENTF_LEFTUP = 0x0004
+                MOUSEEVENTF_ABSOLUTE = 0x8000
+                MOUSEEVENTF_VIRTUALDESK = 0x4000
+                in_move = _INPUT(type=0, u=_UNION(mi=_MOUSEINPUT(abs_x, abs_y, 0, MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+                in_down = _INPUT(type=0, u=_UNION(mi=_MOUSEINPUT(abs_x, abs_y, 0, MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+                in_up = _INPUT(type=0, u=_UNION(mi=_MOUSEINPUT(abs_x, abs_y, 0, MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, 0, 0)))
+                sent_m = int(user32.SendInput(1, ctypes.byref(in_move), ctypes.sizeof(_INPUT)) or 0)
+                sent_d = int(user32.SendInput(1, ctypes.byref(in_down), ctypes.sizeof(_INPUT)) or 0)
+                time.sleep(0.045)
+                sent_u = int(user32.SendInput(1, ctypes.byref(in_up), ctypes.sizeof(_INPUT)) or 0)
+                if sent_d == 0 or sent_u == 0:
+                    user32.SetCursorPos(int(cx), int(cy))
+                    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+                    time.sleep(0.045)
+                    user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                return bool(sent_m or sent_d or sent_u or True)
+            finally:
+                if has_old:
+                    time.sleep(0.03)
+                    user32.SetCursorPos(int(old_pt.x), int(old_pt.y))
+
+        def _sendinput_key(vk: int) -> bool:
+            class _MOUSEINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("dx", ctypes.c_long), ("dy", ctypes.c_long),
+                    ("mouseData", ctypes.c_uint32), ("dwFlags", ctypes.c_uint32),
+                    ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t),
+                ]
+            class _KEYBDINPUT(ctypes.Structure):
+                _fields_ = [
+                    ("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16),
+                    ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32),
+                    ("dwExtraInfo", ctypes.c_size_t),
+                ]
+            class _UNION(ctypes.Union):
+                _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT)]
+            class _INPUT(ctypes.Structure):
+                _fields_ = [("type", ctypes.c_uint32), ("u", _UNION)]
+            in_d = _INPUT(type=1, u=_UNION(ki=_KEYBDINPUT(int(vk), 0, 0, 0, 0)))
+            in_u = _INPUT(type=1, u=_UNION(ki=_KEYBDINPUT(int(vk), 0, 0x0002, 0, 0)))
+            s1 = int(user32.SendInput(1, ctypes.byref(in_d), ctypes.sizeof(_INPUT)) or 0)
+            time.sleep(0.03)
+            s2 = int(user32.SendInput(1, ctypes.byref(in_u), ctypes.sizeof(_INPUT)) or 0)
+            return bool(s1 and s2)
+
+        def _walk_chrome_native_controls(uia: Any, root_el: Any) -> tuple[list[str], list[tuple[str, Any]]]:
+            texts: list[str] = []
+            buttons: list[tuple[str, Any]] = []
+            walker = uia.TreeWalker.ControlViewWalker
+            doc_type = uia.ControlType.Document
+            btn_type = uia.ControlType.Button
+            txt_type = uia.ControlType.Text
+            stack: list[tuple[Any, int]] = [(root_el, 0)]
+            seen = 0
+            while stack and seen < 450:
+                el, depth = stack.pop()
+                seen += 1
+                try:
+                    cur = el.Current
+                    ct = cur.ControlType
+                    nm = str(cur.Name or "").strip()
+                except Exception:
+                    continue
+                if ct == doc_type:
+                    continue
+                if nm:
+                    if ct == btn_type:
+                        buttons.append((nm, el))
+                    elif ct == txt_type or depth <= 2:
+                        texts.append(nm)
+                if depth >= 10:
+                    continue
+                try:
+                    child = walker.GetFirstChild(el)
+                    children: list[Any] = []
+                    while child is not None and len(children) < 40:
+                        children.append(child)
+                        child = walker.GetNextSibling(child)
+                    for ch in reversed(children):
+                        stack.append((ch, depth + 1))
+                except Exception:
+                    pass
+            return texts, buttons
+
+        def _dialog_still_open(uia: Any, SystemMod: Any, h: int, is_new_hwnd: bool, btn_name: str) -> bool:
+            if not (user32.IsWindow(_hp(h)) and user32.IsWindowVisible(_hp(h))):
+                return False
+            if is_new_hwnd:
+                return True
+            try:
+                rel = uia.AutomationElement.FromHandle(SystemMod.IntPtr(int(h)))
+                if rel is None:
+                    return False
+                _tx, btns = _walk_chrome_native_controls(uia, rel)
+                return any(bn.strip().lower() == btn_name.strip().lower() for bn, _ in btns)
+            except Exception:
+                return True
+
+        def _watcher() -> None:
+            uia = self._load_dotnet_uia()
+            if uia is None:
+                self._guard_log("[BROWSER-CONSENT] UIAutomationClient unavailable")
+                return
+            try:
+                import System as SystemMod  # type: ignore
+            except Exception:
+                self._guard_log("[BROWSER-CONSENT] System.IntPtr unavailable")
+                return
+            deadline = time.time() + max(5.0, float(max_wait_sec))
+            seen_sigs: set[str] = set()
+            first_seen_at: dict[int, float] = {}
+            last_try_at: dict[int, float] = {}
+            attempt_counts: dict[int, int] = {}
+            pushed_dialogs: set[int] = set()
+            active_dialogs: set[int] = set()
+            user_switch_until = 0.0
+            approved_done = False
+            prompt_reported = False
+            dtp_path = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Google", "Chrome", "User Data", "DevToolsActivePort")
+            try:
+                dtp_mtime_before = os.path.getmtime(dtp_path) if os.path.exists(dtp_path) else 0.0
+            except Exception:
+                dtp_mtime_before = 0.0
+            dtp_pushed = False
+            dtp_pushed_at = 0.0
+            teardown_grace_until = 0.0
+            layered_orig_ex: dict[int, int] = {}
+            _layered_lock = threading.Lock()
+            _ghost_hwnds = set(clean_hwnds) if clean_hwnds else set(target_hwnds)
+
+            def _hide_hwnd_ghost(h_in: int) -> None:
+                if not keep_bg or stats.get("user_claimed"):
+                    return
+                hi = int(h_in or 0)
+                if not hi or hi == before_fg or hi == main_hwnd:
+                    return
+                try:
+                    if not user32.IsWindow(_hp(hi)):
+                        return
+                    with _layered_lock:
+                        if hi not in layered_orig_ex:
+                            orig_ex = int(user32.GetWindowLongW(_hp(hi), -20) or 0)
+                            layered_orig_ex[hi] = orig_ex
+                            user32.SetWindowLongW(_hp(hi), -20, orig_ex | 0x00080000)
+                    user32.SetLayeredWindowAttributes(_hp(hi), 0, 1, 2)
+                except Exception:
+                    pass
+
+            def _unhide_hwnd_ghost(h_in: int) -> None:
+                hi = int(h_in or 0)
+                if not hi:
+                    return
+                with _layered_lock:
+                    orig_ex = layered_orig_ex.pop(hi, None)
+                if orig_ex is None:
+                    return
+                try:
+                    if not user32.IsWindow(_hp(hi)):
+                        return
+                    if orig_ex & 0x00080000:
+                        user32.SetLayeredWindowAttributes(_hp(hi), 0, 255, 2)
+                    else:
+                        user32.SetWindowLongW(_hp(hi), -20, int(orig_ex))
+                except Exception:
+                    pass
+
+            def _unhide_all_ghosts() -> None:
+                with _layered_lock:
+                    keys = list(layered_orig_ex.keys())
+                for kh in keys:
+                    _unhide_hwnd_ghost(kh)
+
+            handle_unhide_ref["fn"] = _unhide_all_ghosts
+            if keep_bg and not stats.get("user_claimed"):
+                for _gh in _ghost_hwnds:
+                    _hide_hwnd_ghost(int(_gh))
+
+            def _check_user_touch(fg_now_h: int, rows_now: list[Any], *, allow_fg_claim: bool) -> bool:
+                nonlocal user_switch_until
+                if stats.get("user_claimed"):
+                    return True
+                now_m2 = time.monotonic()
+                fg_cls = ""
+                for _rh, _rp, _ro, _rc, _ra in rows_now:
+                    if int(_rh) == int(fg_now_h or 0):
+                        fg_cls = str(_rc or "")
+                        break
+                if self._is_user_switching_to_hwnd() or fg_cls in self._SWITCH_UI_CLASSES:
+                    user_switch_until = max(user_switch_until, now_m2 + 1.5)
+                watch_h = set(target_hwnds) | set(active_dialogs)
+                hit_h: list[int] = []
+                reasons: list[str] = []
+                for wh in watch_h:
+                    if not wh:
+                        continue
+                    if self._is_user_clicking_hwnd(wh):
+                        hit_h.append(int(wh))
+                        reasons.append(f"click_hwnd:{wh}")
+                    elif allow_fg_claim and fg_now_h == wh and now_m2 <= user_switch_until and wh in target_hwnds:
+                        hit_h.append(int(wh))
+                        reasons.append(f"switch_hwnd:{wh}")
+                if hit_h:
+                    claim_set = {int(h) for h in (target_hwnds | set(hit_h)) if h and h != main_hwnd}
+                    with self._agent_guard_lock:
+                        self._agent_user_claimed_hwnds.update(claim_set)
+                        self._agent_guard_yielded_hwnds.update(claim_set)
+                        self._agent_tracked_hwnds.difference_update(claim_set)
+                        self._agent_claimed_focus_watch_hwnds.difference_update(claim_set)
+                        claimed_now = sorted(self._agent_user_claimed_hwnds)
+                    stats["user_claimed"] = True
+                    _unhide_all_ghosts()
+                    self._guard_log(f"[BROWSER-CONSENT] user_yield reasons={reasons} claimed={claimed_now}")
+                    return True
+                return False
+
+            push_armed = threading.Event()
+            fg_guard_stop = threading.Event()
+
+            def _fg_belongs_to_target(fg_now_h: int, rows_now: list[Any] | None = None) -> bool:
+                if not fg_now_h or fg_now_h == before_fg or fg_now_h == main_hwnd:
+                    return False
+                if fg_now_h in target_hwnds or fg_now_h in active_dialogs:
+                    return True
+                if rows_now:
+                    for _rh, _rp, _ro, _rc, _ra in rows_now:
+                        if int(_rh) == int(fg_now_h):
+                            if _rp == self_pid or _rc in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(_rh, _rc, user32):
+                                return False
+                            if (int(_ro or 0) in target_hwnds) or (clean_pids and int(_rp) in clean_pids and int(fg_now_h) not in before_hwnds):
+                                active_dialogs.add(int(fg_now_h))
+                                return True
+                            break
+                else:
+                    try:
+                        _p_c = ctypes.c_uint(0)
+                        user32.GetWindowThreadProcessId(_hp(fg_now_h), ctypes.byref(_p_c))
+                        _fg_p = int(_p_c.value or 0)
+                        if _fg_p and _fg_p != self_pid and clean_pids and _fg_p in clean_pids and int(fg_now_h) not in before_hwnds:
+                            _cb = ctypes.create_unicode_buffer(128)
+                            user32.GetClassNameW(_hp(fg_now_h), _cb, 128)
+                            _cn = str(_cb.value or "")
+                            if _cn not in self._IGNORED_BG_CLASSES and not self._is_cua_overlay_window(int(fg_now_h), _cn, user32):
+                                active_dialogs.add(int(fg_now_h))
+                                return True
+                    except Exception:
+                        pass
+                return False
+
+            def _push_behind_if_allowed(dialog_h: int) -> None:
+                if not keep_bg or stats.get("user_claimed") or not before_fg:
+                    return
+                if not user32.IsWindow(_hp(before_fg)):
+                    return
+                push_armed.set()
+                for th_h in list(target_hwnds):
+                    if th_h and th_h != before_fg:
+                        self._push_agent_hwnd_behind(int(th_h))
+                if dialog_h and dialog_h != before_fg:
+                    self._push_agent_hwnd_behind(int(dialog_h))
+                cur_fg_local = int(user32.GetForegroundWindow() or 0)
+                if cur_fg_local != before_fg:
+                    self._restore_foreground_window(before_fg)
+                stats["background_pushed"] = True
+                if dialog_h not in pushed_dialogs:
+                    pushed_dialogs.add(dialog_h)
+                    self._guard_log(
+                        f"[BROWSER-CONSENT] pushed_behind dialog={dialog_h} restore_to={before_fg} fg_after={int(user32.GetForegroundWindow() or 0)}"
+                    )
+
+            def _enforce_bg_keepalive(fg_now_h: int, rows_now: list[Any] | None = None) -> None:
+                if not keep_bg or stats.get("user_claimed") or not before_fg:
+                    return
+                if not user32.IsWindow(_hp(before_fg)):
+                    return
+                if _fg_belongs_to_target(fg_now_h, rows_now):
+                    for th_h in list(target_hwnds):
+                        if th_h and th_h != before_fg:
+                            self._push_agent_hwnd_behind(int(th_h))
+                    for dh in list(active_dialogs):
+                        if dh and dh != before_fg and user32.IsWindow(_hp(dh)):
+                            self._push_agent_hwnd_behind(int(dh))
+                    self._restore_foreground_window(before_fg)
+                    stats["background_pushed"] = True
+
+            def _fast_fg_guard() -> None:
+                while not stop_ev.is_set() and not fg_guard_stop.is_set():
+                    if push_armed.is_set() and keep_bg and not stats.get("user_claimed") and time.monotonic() >= teardown_grace_until:
+                        try:
+                            _fg_f = int(user32.GetForegroundWindow() or 0)
+                            if _fg_belongs_to_target(_fg_f):
+                                _fg_e, _rows_e = self._enum_visible_windows_ordered()
+                                if not _check_user_touch(int(_fg_e or 0), _rows_e, allow_fg_claim=True):
+                                    if not prompt_reported and not approved_done:
+                                        _hide_hwnd_ghost(int(_fg_f))
+                                    _enforce_bg_keepalive(int(_fg_e or 0), _rows_e)
+                        except Exception:
+                            pass
+                        fg_guard_stop.wait(0.012)
+                    else:
+                        fg_guard_stop.wait(0.020)
+
+            _fg_guard_th = threading.Thread(target=_fast_fg_guard, daemon=True, name="browser-consent-fg-guard")
+            _fg_guard_th.start()
+
+            def _sleep_keeping_bg(dur: float) -> None:
+                _end = time.monotonic() + float(dur)
+                while not stop_ev.is_set():
+                    if keep_bg and not stats.get("user_claimed"):
+                        try:
+                            _fg_s, _rows_s = self._enum_visible_windows_ordered()
+                            _check_user_touch(int(_fg_s or 0), _rows_s, allow_fg_claim=True)
+                            if time.monotonic() >= teardown_grace_until:
+                                _enforce_bg_keepalive(int(_fg_s or 0), _rows_s)
+                        except Exception:
+                            pass
+                    _rem = _end - time.monotonic()
+                    if _rem <= 0:
+                        break
+                    stop_ev.wait(min(0.012, _rem))
+
+            while not stop_ev.is_set() and time.time() < deadline:
+                try:
+                    _fg, rows = self._enum_visible_windows_ordered()
+                    _check_user_touch(int(_fg or 0), rows, allow_fg_claim=True)
+                    if approved_done:
+                        if time.monotonic() >= teardown_grace_until:
+                            _enforce_bg_keepalive(int(_fg or 0), rows)
+                            _unhide_all_ghosts()
+                        stop_ev.wait(0.012)
+                        continue
+                    # Early push once Chrome wrote DevToolsActivePort (typing in address bar is already done!)
+                    if keep_bg and not stats.get("user_claimed") and not dtp_pushed:
+                        try:
+                            if os.path.exists(dtp_path) and os.path.getmtime(dtp_path) > dtp_mtime_before:
+                                dtp_pushed = True
+                                dtp_pushed_at = time.monotonic()
+                                self._guard_log("[BROWSER-CONSENT] dtp_updated_early_push")
+                                _push_behind_if_allowed(0)
+                        except Exception:
+                            pass
+                    if dtp_pushed and not prompt_reported and dtp_pushed_at and (time.monotonic() - dtp_pushed_at) >= 1.8:
+                        _unhide_all_ghosts()
+                    new_cand: list[tuple[int, int, str]] = []
+                    existing_cand: list[tuple[int, int, str]] = []
+                    for h, p, _o, cname, _a in rows:
+                        if not h or h == main_hwnd or p == self_pid:
+                            continue
+                        if clean_pids and p not in clean_pids:
+                            continue
+                        if not clean_pids and h not in clean_hwnds:
+                            continue
+                        if cname in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(h, cname, user32):
+                            continue
+                        if h not in before_hwnds:
+                            new_cand.append((int(h), int(p), cname))
+                            active_dialogs.add(int(h))
+                        elif h in target_hwnds:
+                            existing_cand.append((int(h), int(p), cname))
+                    # Push any newly spawned Chrome consent dialog behind IMMEDIATELY before slow UIA walk
+                    if new_cand and keep_bg and not stats.get("user_claimed"):
+                        for _nh, _np, _nc in new_cand:
+                            if not prompt_reported:
+                                _hide_hwnd_ghost(int(_nh))
+                            _push_behind_if_allowed(int(_nh))
+
+                    for h, _p, _cn in (new_cand + existing_cand):
+                        if stop_ev.is_set():
+                            break
+                        try:
+                            root_el = uia.AutomationElement.FromHandle(SystemMod.IntPtr(int(h)))
+                        except Exception:
+                            continue
+                        if root_el is None:
+                            continue
+                        texts, buttons = _walk_chrome_native_controls(uia, root_el)
+                        if not buttons:
+                            continue
+                        btn_names = [bn for bn, _ in buttons]
+                        is_new_hwnd = h not in before_hwnds
+                        blob = " ".join(texts + btn_names).lower()
+                        sig = f"{h}:{is_new_hwnd}:{btn_names[:8]}"
+                        if sig not in seen_sigs and (is_new_hwnd or any(k in blob for k in CTX_WORDS)):
+                            seen_sigs.add(sig)
+                            self._guard_log(f"[BROWSER-CONSENT] scan hwnd={h} new={is_new_hwnd} texts={texts[:4]} btns={btn_names[:8]}")
+                        has_ctx = is_new_hwnd or any(k in blob for k in CTX_WORDS) or any(bn.strip().lower() in DENY_WORDS for bn in btn_names)
+                        if not has_ctx:
+                            continue
+                        matched_btn = None
+                        matched_name = ""
+                        matched_deny_btn = None
+                        matched_deny_name = ""
+                        for bn, bel in buttons:
+                            low = bn.strip().lower()
+                            if low in DENY_WORDS:
+                                if matched_deny_btn is None:
+                                    matched_deny_btn = bel
+                                    matched_deny_name = bn
+                                continue
+                            if low in ALLOW_EXACT and matched_btn is None:
+                                matched_btn = bel
+                                matched_name = bn
+                        if matched_btn is None:
+                            continue
+
+                        if is_new_hwnd:
+                            active_dialogs.add(int(h))
+                        now_m = time.monotonic()
+                        if h not in first_seen_at:
+                            first_seen_at[h] = now_m
+                            try:
+                                _r = matched_btn.Current.BoundingRectangle
+                                _en = bool(matched_btn.Current.IsEnabled)
+                                _off = bool(matched_btn.Current.IsOffscreen)
+                                _fg_init = int(user32.GetForegroundWindow() or 0)
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] target hwnd={h} btn={matched_name!r} deny_btn={matched_deny_name!r} rect=({_r.Left:.0f},{_r.Top:.0f},{_r.Width:.0f},{_r.Height:.0f}) enabled={_en} offscreen={_off} fg={_fg_init} keep_bg={keep_bg}"
+                                )
+                            except Exception:
+                                pass
+
+                        # Once consent modal exists, setup typing in Chrome is done — push Chrome + dialog behind user window immediately
+                        if keep_bg and not stats.get("user_claimed"):
+                            _push_behind_if_allowed(int(h))
+                            _unhide_all_ghosts()
+
+                        if require_user_decision and decision_event is not None:
+                            if not prompt_reported:
+                                prompt_reported = True
+                                stats["prompt_visible"] = True
+                                stats["dialog_hwnd"] = int(h)
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] prompt_visible_notify hwnd={h} new={is_new_hwnd} allow={matched_name!r} deny={matched_deny_name!r} keep_bg={keep_bg}"
+                                )
+                                if callable(on_prompt_visible):
+                                    try:
+                                        on_prompt_visible({
+                                            "dialog_hwnd": int(h),
+                                            "is_new_hwnd": bool(is_new_hwnd),
+                                            "button_name": matched_name,
+                                            "deny_button_name": matched_deny_name,
+                                            "keep_bg": keep_bg,
+                                        })
+                                    except Exception:
+                                        pass
+                            _last_alive_chk = time.monotonic()
+                            _closed_streak = 0
+                            while not stop_ev.is_set() and time.time() < deadline and not decision_event.is_set():
+                                _fg_w, _rows_w = self._enum_visible_windows_ordered()
+                                _check_user_touch(int(_fg_w or 0), _rows_w, allow_fg_claim=True)
+                                if keep_bg and not stats.get("user_claimed"):
+                                    _enforce_bg_keepalive(int(_fg_w or 0), _rows_w)
+                                _now_w = time.monotonic()
+                                if is_new_hwnd:
+                                    _alive = bool(user32.IsWindow(_hp(h)) and user32.IsWindowVisible(_hp(h)))
+                                    _closed_streak = 0 if _alive else (_closed_streak + 1)
+                                    _definitely_closed = (_closed_streak >= 3)
+                                elif _now_w - _last_alive_chk >= 0.45:
+                                    _last_alive_chk = _now_w
+                                    _alive = _dialog_still_open(uia, SystemMod, h, False, matched_name)
+                                    _closed_streak = 0 if _alive else (_closed_streak + 1)
+                                    _definitely_closed = (_closed_streak >= 3)
+                                else:
+                                    _definitely_closed = False
+                                if _definitely_closed:
+                                    stats["closed_externally"] = True
+                                    approved_done = True
+                                    self._guard_log(f"[BROWSER-CONSENT] dialog_closed_while_waiting hwnd={h}")
+                                    if callable(on_dialog_closed):
+                                        try:
+                                            on_dialog_closed()
+                                        except Exception:
+                                            pass
+                                    break
+                                stop_ev.wait(0.025)
+                            if stop_ev.is_set() or approved_done or not decision_event.is_set():
+                                break
+                            _user_dec = (decision_holder or {}).get("decision") if isinstance(decision_holder, dict) else None
+                            if _user_dec is False:
+                                deny_el = matched_deny_btn
+                                deny_nm = matched_deny_name
+                                try:
+                                    rel_d = uia.AutomationElement.FromHandle(SystemMod.IntPtr(int(h)))
+                                    if rel_d is not None:
+                                        _tx_d, btns_d = _walk_chrome_native_controls(uia, rel_d)
+                                        for _bn_d, _bel_d in btns_d:
+                                            if _bn_d.strip().lower() in DENY_WORDS:
+                                                deny_el = _bel_d
+                                                deny_nm = _bn_d
+                                                break
+                                except Exception:
+                                    pass
+                                if deny_el is not None:
+                                    try:
+                                        _dpat = deny_el.GetCurrentPattern(uia.InvokePattern.Pattern)
+                                        if _dpat is not None:
+                                            _dpat.Invoke()
+                                    except Exception:
+                                        pass
+                                    _sleep_keeping_bg(0.24)
+                                if is_new_hwnd and _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                                    try:
+                                        user32.PostMessageW(_hp(h), 0x0010, 0, 0)
+                                    except Exception:
+                                        pass
+                                    _sleep_keeping_bg(0.24)
+                                stats["denied"] = True
+                                stats["button_name"] = deny_nm
+                                stats["dialog_hwnd"] = h
+                                if keep_bg and not stats.get("user_claimed"):
+                                    for _gh in _ghost_hwnds:
+                                        _hide_hwnd_ghost(int(_gh))
+                                    teardown_grace_until = time.monotonic() + 0.65
+                                approved_done = True
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] user_denied_closed hwnd={h} deny_btn={deny_nm!r} still_open={_dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name)} fg={int(user32.GetForegroundWindow() or 0)}"
+                                )
+                                break
+                            # User approved: ensure anti-clickjacking settle + fresh UIA element handle
+                            _rem_anti = 0.72 - (time.monotonic() - first_seen_at[h])
+                            if _rem_anti > 0:
+                                _sleep_keeping_bg(_rem_anti)
+                            try:
+                                rel_a = uia.AutomationElement.FromHandle(SystemMod.IntPtr(int(h)))
+                                if rel_a is not None:
+                                    _tx_a, btns_a = _walk_chrome_native_controls(uia, rel_a)
+                                    for _bn_a, _bel_a in btns_a:
+                                        if _bn_a.strip().lower() in ALLOW_EXACT:
+                                            matched_btn = _bel_a
+                                            matched_name = _bn_a
+                                            break
+                            except Exception:
+                                pass
+                            now_m = time.monotonic()
+
+                        # Chromium Views security dialogs block clicks for ~500ms after show/activation (anti-clickjacking).
+                        if now_m - first_seen_at[h] < 0.72:
+                            if is_new_hwnd:
+                                break
+                            continue
+                        if now_m - last_try_at.get(h, 0.0) < 0.42:
+                            if is_new_hwnd:
+                                break
+                            continue
+
+                        att = attempt_counts.get(h, 0) + 1
+                        attempt_counts[h] = att
+                        last_try_at[h] = now_m
+
+                        # 1) Try silent background UIA InvokePattern FIRST (never steals focus or cursor!)
+                        # Pre-cloak target browser behind user window so post-approve tab close by cua-driver never flashes
+                        if keep_bg and not stats.get("user_claimed"):
+                            _hide_hwnd_ghost(int(h))
+                            for _gh in _ghost_hwnds:
+                                _hide_hwnd_ghost(int(_gh))
+                            teardown_grace_until = time.monotonic() + 0.90
+                        chosen_method = ""
+                        try:
+                            pat = matched_btn.GetCurrentPattern(uia.InvokePattern.Pattern)
+                            if pat is not None:
+                                pat.Invoke()
+                                chosen_method = "uia_invoke"
+                        except Exception:
+                            pass
+                        _sleep_keeping_bg(0.14)
+                        if _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                            _sleep_keeping_bg(0.14)
+                        if not _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                            stats["clicked"] = True
+                            stats["button_name"] = matched_name
+                            stats["dialog_hwnd"] = h
+                            stats["method"] = chosen_method or "uia_invoke"
+                            if keep_bg and not stats.get("user_claimed"):
+                                teardown_grace_until = max(teardown_grace_until, time.monotonic() + 0.70)
+                            self._guard_log(
+                                f"[BROWSER-CONSENT] auto_approved hwnd={h} btn={matched_name!r} method={stats['method']} attempt={att} verified_closed=True fg={int(user32.GetForegroundWindow() or 0)} keep_bg={keep_bg} user_claimed={stats['user_claimed']}"
+                            )
+                            approved_done = True
+                            break
+
+                        teardown_grace_until = 0.0
+                        # If user has not claimed Chrome, keep retrying silent uia_invoke before ever touching focus/cursor
+                        if keep_bg and not stats.get("user_claimed") and att < 4:
+                            _push_behind_if_allowed(int(h))
+                            self._guard_log(f"[BROWSER-CONSENT] retry_bg_invoke hwnd={h} attempt={att} fg={int(user32.GetForegroundWindow() or 0)}")
+                            continue
+
+                        # 2) Fallback: Physical SendInput click on BoundingRectangle center
+                        if not (keep_bg and not stats.get("user_claimed")):
+                            try:
+                                rect = matched_btn.Current.BoundingRectangle
+                                if rect.Width > 2 and rect.Height > 2 and not bool(matched_btn.Current.IsOffscreen):
+                                    cx = int(rect.Left + rect.Width / 2)
+                                    cy = int(rect.Top + rect.Height / 2)
+                                    _sendinput_click(cx, cy)
+                                    chosen_method = "sendinput_click"
+                            except Exception:
+                                pass
+                            _sleep_keeping_bg(0.28)
+                            if not _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                                stats["clicked"] = True
+                                stats["button_name"] = matched_name
+                                stats["dialog_hwnd"] = h
+                                stats["method"] = chosen_method or "sendinput_click"
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] auto_approved hwnd={h} btn={matched_name!r} method={stats['method']} attempt={att} verified_closed=True fg={int(user32.GetForegroundWindow() or 0)}"
+                                )
+                                approved_done = True
+                                _enforce_bg_keepalive(int(user32.GetForegroundWindow() or 0))
+                                break
+                        elif att >= 4:
+                            try:
+                                user32.SetForegroundWindow(_hp(h))
+                                _sleep_keeping_bg(0.58)
+                                rect = matched_btn.Current.BoundingRectangle
+                                if rect.Width > 2 and rect.Height > 2 and not bool(matched_btn.Current.IsOffscreen):
+                                    cx = int(rect.Left + rect.Width / 2)
+                                    cy = int(rect.Top + rect.Height / 2)
+                                    _sendinput_click(cx, cy)
+                                    chosen_method = "sendinput_click_fallback"
+                            except Exception:
+                                pass
+                            _sleep_keeping_bg(0.28)
+                            if not _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                                stats["clicked"] = True
+                                stats["button_name"] = matched_name
+                                stats["dialog_hwnd"] = h
+                                stats["method"] = chosen_method or "sendinput_click_fallback"
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] auto_approved hwnd={h} btn={matched_name!r} method={stats['method']} attempt={att} verified_closed=True fg={int(user32.GetForegroundWindow() or 0)}"
+                                )
+                                approved_done = True
+                                _enforce_bg_keepalive(int(user32.GetForegroundWindow() or 0))
+                                break
+
+                        # 3) On retry, focus button and trigger Enter / Space after Chromium protection settles
+                        if att >= 2 and not (keep_bg and not stats.get("user_claimed")):
+                            try:
+                                matched_btn.SetFocus()
+                                _sleep_keeping_bg(0.58)
+                                _sendinput_key(0x0D if att % 2 == 0 else 0x20)
+                                chosen_method = "uia_focus_key"
+                            except Exception:
+                                pass
+                            _sleep_keeping_bg(0.26)
+                            if not _dialog_still_open(uia, SystemMod, h, is_new_hwnd, matched_name):
+                                stats["clicked"] = True
+                                stats["button_name"] = matched_name
+                                stats["dialog_hwnd"] = h
+                                stats["method"] = chosen_method or "uia_focus_key"
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] auto_approved hwnd={h} btn={matched_name!r} method={stats['method']} attempt={att} verified_closed=True fg={int(user32.GetForegroundWindow() or 0)}"
+                                )
+                                approved_done = True
+                                _enforce_bg_keepalive(int(user32.GetForegroundWindow() or 0))
+                                break
+
+                        self._guard_log(f"[BROWSER-CONSENT] retry_pending hwnd={h} attempt={att} fg={int(user32.GetForegroundWindow() or 0)}")
+                        # If a new modal already matched a button, skip redundant UIA walk of the giant main browser window
+                        if is_new_hwnd:
+                            break
+                except Exception:
+                    pass
+                stop_ev.wait(0.015)
+            fg_guard_stop.set()
+            if not approved_done:
+                _unhide_all_ghosts()
+
+        handle_unhide_ref: dict[str, Any] = {"fn": None}
+        th = threading.Thread(target=_watcher, daemon=True, name="browser-consent-auto")
+        th.start()
+        return {
+            "stop_event": stop_ev,
+            "thread": th,
+            "stats": stats,
+            "before_fg": int(before_fg or 0),
+            "target_hwnds": target_hwnds,
+            "target_pids": clean_pids,
+            "keep_bg": keep_bg,
+            "unhide_ref": handle_unhide_ref,
+        }
+
+    def stop_browser_consent_auto_approver(
+        self,
+        handle: dict[str, Any] | None,
+        *,
+        restore_fg: bool = True,
+        settle_sec: float = 14.0,
+    ) -> dict[str, Any]:
+        if not isinstance(handle, dict):
+            return {}
+        ev = handle.get("stop_event")
+        th = handle.get("thread")
+        if ev is not None:
+            ev.set()
+        if th is not None and th.is_alive():
+            th.join(timeout=0.5)
+        before_fg = int(handle.get("before_fg") or 0)
+        target_hwnds = {int(h) for h in (handle.get("target_hwnds") or set()) if h}
+        target_pids = {int(p) for p in (handle.get("target_pids") or set()) if p}
+        keep_bg = bool(handle.get("keep_bg", False))
+        stats = dict(handle.get("stats") or {})
+        with self._agent_guard_lock:
+            any_claimed = bool(stats.get("user_claimed")) or any(h in self._agent_user_claimed_hwnds for h in target_hwnds)
+        restored_res = None
+        effective_before_fg = before_fg
+        if restore_fg and keep_bg and not any_claimed and before_fg and before_fg not in target_hwnds and sys.platform == "win32":
+            try:
+                import ctypes
+                user32 = ctypes.windll.user32
+                if user32.IsWindow(ctypes.c_void_p(before_fg)):
+                    cur_fg = int(user32.GetForegroundWindow() or 0)
+                    cur_pid = 0
+                    cur_cls = ""
+                    cur_cloaked = False
+                    if cur_fg:
+                        try:
+                            _p_c = ctypes.c_uint(0)
+                            user32.GetWindowThreadProcessId(ctypes.c_void_p(cur_fg), ctypes.byref(_p_c))
+                            cur_pid = int(_p_c.value or 0)
+                            _cb = ctypes.create_unicode_buffer(128)
+                            user32.GetClassNameW(ctypes.c_void_p(cur_fg), _cb, 128)
+                            cur_cls = str(_cb.value or "")
+                            cur_cloaked = bool(self._is_window_cloaked(cur_fg) or cur_cls in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(cur_fg, cur_cls, user32))
+                        except Exception:
+                            pass
+                    cur_is_target = (
+                        (cur_fg in target_hwnds)
+                        or (bool(target_pids) and cur_pid in target_pids and not cur_cloaked)
+                        or cur_cloaked
+                        or (cur_cls in self._SWITCH_UI_CLASSES)
+                    )
+                    if cur_fg and cur_fg != before_fg and not cur_is_target and user32.IsWindow(ctypes.c_void_p(cur_fg)):
+                        # User switched to another non-browser app (e.g. Gemini Control to click Approve); respect it instead of yanking back.
+                        effective_before_fg = cur_fg
+                        for th_h in target_hwnds:
+                            if th_h and th_h != effective_before_fg:
+                                self._push_agent_hwnd_behind(int(th_h))
+                        restored_res = {"target_hwnd": effective_before_fg, "foreground_hwnd": cur_fg, "is_foreground": True, "respected_user_fg": True}
+                    else:
+                        for th_h in target_hwnds:
+                            if th_h and th_h != before_fg:
+                                self._push_agent_hwnd_behind(int(th_h))
+                        if cur_fg != before_fg:
+                            restored_res = self.bring_window_to_foreground_for_agent(hwnds={before_fg}, allow_main=True)
+                        else:
+                            restored_res = {"target_hwnd": before_fg, "foreground_hwnd": cur_fg, "is_foreground": True, "already_fg": True}
+            except Exception:
+                pass
+            try:
+                _uh = (handle.get("unhide_ref") or {}).get("fn")
+                if callable(_uh):
+                    _uh()
+            except Exception:
+                pass
+            if settle_sec and float(settle_sec) > 0 and target_hwnds:
+                _main_h = int(self._main_window_hwnd() or 0)
+                _watch_h = {h for h in target_hwnds if h and h != _main_h and h != effective_before_fg}
+
+                def _post_settle() -> None:
+                    if not _watch_h:
+                        return
+                    try:
+                        import ctypes as _ct
+                        _u32 = _ct.windll.user32
+                        _hp = _ct.c_void_p
+                        _protected_fg = int(effective_before_fg or before_fg)
+                        # Drain stale key/mouse latches before settle starts
+                        try:
+                            for _vk in (0x01, 0x02, 0x09, 0x12, 0x5B, 0x5C):
+                                _u32.GetAsyncKeyState(_vk)
+                        except Exception:
+                            pass
+                        _t0 = time.monotonic()
+                        _deadline = _t0 + float(settle_sec)
+                        _user_switch_until = 0.0
+                        _reverts = 0
+                        _max_reverts = 80
+                        _last_revert_at = 0.0
+                        _self_pid = os.getpid()
+                        while time.monotonic() < _deadline:
+                            with self._agent_guard_lock:
+                                if any(wh in self._agent_user_claimed_hwnds for wh in _watch_h):
+                                    self._guard_log(
+                                        f"[BROWSER-CONSENT] post_settle_yield reasons=['already_claimed'] claimed={sorted(self._agent_user_claimed_hwnds)}"
+                                    )
+                                    return
+                            _fg_now, _rows = self._enum_visible_windows_ordered()
+                            _fg_now = int(_fg_now or 0)
+                            _now_m = time.monotonic()
+                            _fg_cls = ""
+                            _fg_pid = 0
+                            _owner_map: dict[int, int] = {}
+                            _z_map: dict[int, int] = {}
+                            _pid_watch_h: set[int] = set(_watch_h)
+                            for _idx, (_rh, _rp, _ro, _rc, _ra) in enumerate(_rows):
+                                _rhi = int(_rh)
+                                _rpi = int(_rp or 0)
+                                _z_map[_rhi] = _idx
+                                _owner_map[_rhi] = int(_ro or 0)
+                                if _rhi == _fg_now:
+                                    _fg_cls = str(_rc or "")
+                                    _fg_pid = _rpi
+                                if (
+                                    target_pids
+                                    and _rpi in target_pids
+                                    and _rpi != _self_pid
+                                    and _rhi != _main_h
+                                    and _rhi != _protected_fg
+                                    and _rc not in self._IGNORED_BG_CLASSES
+                                    and not self._is_cua_overlay_window(_rhi, _rc, _u32)
+                                ):
+                                    _pid_watch_h.add(_rhi)
+                            if self._is_user_switching_to_hwnd() or _fg_cls in self._SWITCH_UI_CLASSES:
+                                _user_switch_until = max(_user_switch_until, _now_m + 1.5)
+                            _hit_h: list[int] = []
+                            _reasons: list[str] = []
+                            _fg_owner = _owner_map.get(_fg_now, 0)
+                            _fg_is_watch = (
+                                (_fg_now in _pid_watch_h)
+                                or (_fg_owner in _pid_watch_h)
+                                or (bool(target_pids) and _fg_pid in target_pids and _fg_now != _protected_fg and _fg_cls not in self._IGNORED_BG_CLASSES)
+                            )
+                            for _wh in _pid_watch_h:
+                                if self._is_user_clicking_hwnd(_wh):
+                                    _hit_h.append(_wh)
+                                    _reasons.append(f"click_hwnd:{_wh}")
+                                elif _fg_is_watch and _now_m <= _user_switch_until and (_fg_now == _wh or _fg_owner == _wh):
+                                    _hit_h.append(_wh)
+                                    _reasons.append(f"switch_hwnd:{_wh}")
+                            if _hit_h:
+                                _claim = {int(x) for x in (_watch_h | set(_hit_h) | ({_fg_now} if _fg_is_watch and _fg_now else set())) if x and x != _main_h}
+                                with self._agent_guard_lock:
+                                    self._agent_user_claimed_hwnds.update(_claim)
+                                    self._agent_guard_yielded_hwnds.update(_claim)
+                                    self._agent_tracked_hwnds.difference_update(_claim)
+                                    self._agent_claimed_focus_watch_hwnds.difference_update(_claim)
+                                    _claimed_now = sorted(self._agent_user_claimed_hwnds)
+                                self._guard_log(f"[BROWSER-CONSENT] post_settle_yield reasons={_reasons} claimed={_claimed_now}")
+                                return
+                            # If user switches to another non-Chrome app during settle, protect that new app instead
+                            if (
+                                _fg_now
+                                and not _fg_is_watch
+                                and _fg_now != _protected_fg
+                                and _fg_cls not in self._SWITCH_UI_CLASSES
+                                and _fg_cls not in self._IGNORED_BG_CLASSES
+                                and not self._is_cua_overlay_window(_fg_now, _fg_cls, _u32)
+                                and not self._is_window_cloaked(_fg_now)
+                                and _u32.IsWindow(_hp(_fg_now))
+                            ):
+                                _protected_fg = _fg_now
+                            _prot_z = _z_map.get(_protected_fg)
+                            _chrome_above = (_prot_z is not None) and any(
+                                (_wh in _z_map) and (_z_map[_wh] < _prot_z) for _wh in _pid_watch_h
+                            )
+                            if (
+                                (_fg_is_watch or _chrome_above)
+                                and _reverts < _max_reverts
+                                and (_now_m - _last_revert_at) >= 0.025
+                                and _protected_fg
+                                and _u32.IsWindow(_hp(_protected_fg))
+                            ):
+                                _last_revert_at = _now_m
+                                _reverts += 1
+                                for _wh in _pid_watch_h:
+                                    if _wh and _wh != _protected_fg and _u32.IsWindow(_hp(_wh)):
+                                        self._push_agent_hwnd_behind(int(_wh))
+                                if _fg_is_watch and _fg_now and _fg_now not in _pid_watch_h and _u32.IsWindow(_hp(_fg_now)):
+                                    self._push_agent_hwnd_behind(int(_fg_now))
+                                if int(_u32.GetForegroundWindow() or 0) != _protected_fg:
+                                    self._restore_foreground_window(_protected_fg)
+                                self._guard_log(
+                                    f"[BROWSER-CONSENT] post_settle_restore revert={_reverts} fg_now={_fg_now} chrome_above={_chrome_above} protected_fg={_protected_fg} fg_after={int(_u32.GetForegroundWindow() or 0)}"
+                                )
+                            time.sleep(0.012)
+                        self._guard_log(
+                            f"[BROWSER-CONSENT] post_settle_done reverts={_reverts} elapsed_ms={int((time.monotonic() - _t0) * 1000)} protected_fg={_protected_fg}"
+                        )
+                    except Exception as _exc:
+                        self._guard_log(f"[BROWSER-CONSENT] post_settle_err={_exc}")
+
+                threading.Thread(target=_post_settle, daemon=True, name="browser-consent-post-settle").start()
+        self._guard_log(
+            f"[BROWSER-CONSENT] stopped clicked={stats.get('clicked')} method={stats.get('method')} keep_bg={keep_bg} user_claimed={any_claimed} bg_pushed={stats.get('background_pushed')} before_fg={before_fg} restored={restored_res}"
+        )
+        return stats
+
+    def start_browser_teardown_guard(
+        self,
+        *,
+        pids: set[int] | list[int] | tuple[int, ...] | None = None,
+        hwnds: set[int] | list[int] | tuple[int, ...] | None = None,
+    ) -> dict[str, Any]:
+        """Ghost-cloak a Chromium browser during cua-driver end_session remote-debugging teardown so its white setup page never flashes or steals focus."""
+        if sys.platform != "win32":
+            return {"active": False}
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        _hp = ctypes.c_void_p
+        main_hwnd = int(self._main_window_hwnd() or 0)
+        self_pid = os.getpid()
+        clean_pids = {int(x) for x in (pids or ()) if x}
+        clean_hwnds = {int(x) for x in (hwnds or ()) if x}
+
+        def _is_toast_or_shell(fg_h: int) -> bool:
+            if not fg_h:
+                return False
+            try:
+                cb = ctypes.create_unicode_buffer(128)
+                user32.GetClassNameW(_hp(fg_h), cb, 128)
+                cn = str(cb.value or "")
+                return bool(
+                    cn in self._IGNORED_BG_CLASSES
+                    or self._is_cua_overlay_window(int(fg_h), cn, user32)
+                    or self._is_window_cloaked(int(fg_h))
+                )
+            except Exception:
+                return False
+
+        # Drain stale key/mouse latches so prior clicks don't falsely yield teardown cloaking
+        try:
+            for _vk in (0x01, 0x02, 0x09, 0x12, 0x5B, 0x5C):
+                user32.GetAsyncKeyState(_vk)
+        except Exception:
+            pass
+
+        before_fg, before_rows = self._enum_visible_windows_ordered()
+        if _is_toast_or_shell(before_fg):
+            before_fg = 0
+            for _rh, _rp, _ro, _rc, _ra in before_rows:
+                if not _rh or (_rp == self_pid and int(_rh) != main_hwnd):
+                    continue
+                if _is_toast_or_shell(int(_rh)) or _rc in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(_rh, _rc, user32):
+                    continue
+                before_fg = int(_rh)
+                break
+        before_hwnds = {int(r[0]) for r in before_rows}
+        target_hwnds = {int(h) for h in clean_hwnds if h and int(h) != main_hwnd}
+        if not target_hwnds:
+            for _rh, _rp, _ro, _rc, _ra in before_rows:
+                if not _rh or _rp == self_pid or int(_rh) == main_hwnd or int(_rh) == int(before_fg or 0):
+                    continue
+                if _rc in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(_rh, _rc, user32):
+                    continue
+                if clean_pids and int(_rp) in clean_pids:
+                    target_hwnds.add(int(_rh))
+        if not target_hwnds and not clean_pids:
+            return {"active": False}
+
+        with self._agent_guard_lock:
+            self._agent_user_claimed_hwnds = {h for h in self._agent_user_claimed_hwnds if user32.IsWindow(_hp(h))}
+            already_claimed = any(h in self._agent_user_claimed_hwnds for h in target_hwnds)
+        keep_bg = bool(before_fg and before_fg not in target_hwnds and not already_claimed)
+        if not keep_bg:
+            self._guard_log(
+                f"[BROWSER-TEARDOWN] skip_cloak before_fg={before_fg} target_hwnds={sorted(target_hwnds)} already_claimed={already_claimed}"
+            )
+            return {
+                "active": False,
+                "before_fg": int(before_fg or 0),
+                "target_hwnds": target_hwnds,
+                "target_pids": clean_pids,
+                "keep_bg": False,
+            }
+
+        layered_orig_ex: dict[int, int] = {}
+        layered_lock = threading.Lock()
+        user_claimed_flag = {"v": False}
+
+        def _hide(h_in: int) -> None:
+            if user_claimed_flag["v"]:
+                return
+            hi = int(h_in or 0)
+            if not hi or hi == before_fg or hi == main_hwnd:
+                return
+            try:
+                if not user32.IsWindow(_hp(hi)):
+                    return
+                with layered_lock:
+                    if hi not in layered_orig_ex:
+                        orig_ex = int(user32.GetWindowLongW(_hp(hi), -20) or 0)
+                        layered_orig_ex[hi] = orig_ex
+                        user32.SetWindowLongW(_hp(hi), -20, orig_ex | 0x00080000)
+                user32.SetLayeredWindowAttributes(_hp(hi), 0, 1, 2)
+            except Exception:
+                pass
+
+        def _unhide_all() -> None:
+            with layered_lock:
+                items = list(layered_orig_ex.items())
+                layered_orig_ex.clear()
+            for hi, orig_ex in items:
+                try:
+                    if not user32.IsWindow(_hp(hi)):
+                        continue
+                    if orig_ex & 0x00080000:
+                        user32.SetLayeredWindowAttributes(_hp(hi), 0, 255, 2)
+                    else:
+                        user32.SetWindowLongW(_hp(hi), -20, int(orig_ex))
+                except Exception:
+                    pass
+
+        for _th in list(target_hwnds):
+            _hide(_th)
+
+        stop_ev = threading.Event()
+        active_dialogs: set[int] = set()
+
+        def _watch() -> None:
+            user_switch_until = 0.0
+            while not stop_ev.is_set():
+                try:
+                    _fg_n, _rows_n = self._enum_visible_windows_ordered()
+                    _fg_ni = int(_fg_n or 0)
+                    _now_m = time.monotonic()
+                    _fg_cls = ""
+                    for _rh, _rp, _ro, _rc, _ra in _rows_n:
+                        _rhi = int(_rh)
+                        _rpi = int(_rp or 0)
+                        if _rhi == _fg_ni:
+                            _fg_cls = str(_rc or "")
+                        if _rhi == main_hwnd or _rpi == self_pid:
+                            continue
+                        if _rc in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(_rhi, _rc, user32):
+                            continue
+                        if (_rhi in target_hwnds) or (int(_ro or 0) in target_hwnds) or (clean_pids and _rpi in clean_pids and _rhi not in before_hwnds):
+                            if _rhi not in target_hwnds:
+                                active_dialogs.add(_rhi)
+                            _hide(_rhi)
+                    if self._is_user_switching_to_hwnd() or _fg_cls in self._SWITCH_UI_CLASSES:
+                        user_switch_until = max(user_switch_until, _now_m + 1.5)
+                    for _wh in (target_hwnds | active_dialogs):
+                        if self._is_user_clicking_hwnd(_wh) or (_fg_ni == _wh and _now_m <= user_switch_until):
+                            user_claimed_flag["v"] = True
+                            _unhide_all()
+                            self._guard_log(f"[BROWSER-TEARDOWN] user_yield hwnd={_wh}")
+                            return
+                except Exception:
+                    pass
+                stop_ev.wait(0.012)
+
+        th = threading.Thread(target=_watch, daemon=True, name="browser-teardown-cloak")
+        th.start()
+        self._guard_log(
+            f"[BROWSER-TEARDOWN] armed before_fg={before_fg} target_hwnds={sorted(target_hwnds)} pids={sorted(clean_pids)}"
+        )
+        return {
+            "active": True,
+            "stop_event": stop_ev,
+            "thread": th,
+            "before_fg": int(before_fg),
+            "target_hwnds": target_hwnds,
+            "active_dialogs": active_dialogs,
+            "target_pids": clean_pids,
+            "keep_bg": True,
+            "user_claimed_flag": user_claimed_flag,
+            "unhide_all": _unhide_all,
+        }
+
+    def stop_browser_teardown_guard(
+        self,
+        handle: dict[str, Any] | None,
+        *,
+        settle_sec: float = 6.0,
+    ) -> dict[str, Any]:
+        if not isinstance(handle, dict) or not handle.get("active"):
+            return {}
+        ev = handle.get("stop_event")
+        th = handle.get("thread")
+        if ev is not None:
+            ev.set()
+        if th is not None and th.is_alive():
+            th.join(timeout=0.4)
+        before_fg = int(handle.get("before_fg") or 0)
+        target_hwnds = {int(h) for h in (handle.get("target_hwnds") or set()) if h}
+        active_dialogs = {int(h) for h in (handle.get("active_dialogs") or set()) if h}
+        target_pids = {int(p) for p in (handle.get("target_pids") or set()) if p}
+        user_claimed = bool((handle.get("user_claimed_flag") or {}).get("v"))
+        unhide_all = handle.get("unhide_all")
+        restored_res = None
+        effective_fg = before_fg
+        try:
+            if not user_claimed and before_fg and sys.platform == "win32":
+                import ctypes
+                user32 = ctypes.windll.user32
+                _hp = ctypes.c_void_p
+                _all_h = target_hwnds | active_dialogs
+                cur_fg = int(user32.GetForegroundWindow() or 0)
+                cur_pid = 0
+                cur_cls = ""
+                cur_cloaked = False
+                if cur_fg:
+                    try:
+                        _p_c = ctypes.c_uint(0)
+                        user32.GetWindowThreadProcessId(_hp(cur_fg), ctypes.byref(_p_c))
+                        cur_pid = int(_p_c.value or 0)
+                        _cb = ctypes.create_unicode_buffer(128)
+                        user32.GetClassNameW(_hp(cur_fg), _cb, 128)
+                        cur_cls = str(_cb.value or "")
+                        cur_cloaked = bool(self._is_window_cloaked(cur_fg) or cur_cls in self._IGNORED_BG_CLASSES or self._is_cua_overlay_window(cur_fg, cur_cls, user32))
+                    except Exception:
+                        pass
+                cur_is_target = (cur_fg in _all_h) or (bool(target_pids) and cur_pid in target_pids and not cur_cloaked)
+                if cur_fg and cur_fg != before_fg and not cur_is_target and not cur_cloaked and cur_cls not in self._SWITCH_UI_CLASSES and user32.IsWindow(_hp(cur_fg)):
+                    effective_fg = cur_fg
+                for _th_h in _all_h:
+                    if _th_h and _th_h != effective_fg and user32.IsWindow(_hp(_th_h)):
+                        self._push_agent_hwnd_behind(int(_th_h))
+                if effective_fg and user32.IsWindow(_hp(effective_fg)) and int(user32.GetForegroundWindow() or 0) != effective_fg:
+                    restored_res = self.bring_window_to_foreground_for_agent(hwnds={effective_fg}, allow_main=True)
+                else:
+                    restored_res = {"target_hwnd": effective_fg, "foreground_hwnd": int(user32.GetForegroundWindow() or 0), "is_foreground": True}
+                # Wait briefly while still cloaked behind effective_fg so async tab-close repaint is invisible
+                time.sleep(0.15)
+                for _th_h in _all_h:
+                    if _th_h and _th_h != effective_fg and user32.IsWindow(_hp(_th_h)):
+                        self._push_agent_hwnd_behind(int(_th_h))
+                if effective_fg and user32.IsWindow(_hp(effective_fg)) and int(user32.GetForegroundWindow() or 0) != effective_fg:
+                    self._restore_foreground_window(effective_fg)
+        except Exception as _exc:
+            self._guard_log(f"[BROWSER-TEARDOWN] restore_err={_exc}")
+        finally:
+            try:
+                if callable(unhide_all):
+                    unhide_all()
+            except Exception:
+                pass
+        if not user_claimed and settle_sec and float(settle_sec) > 0 and (target_hwnds or target_pids):
+            _main_h = int(self._main_window_hwnd() or 0)
+            _self_pid = os.getpid()
+            _watch_h = {h for h in (target_hwnds | active_dialogs) if h and h != _main_h and h != effective_fg}
+
+            def _td_settle() -> None:
+                try:
+                    import ctypes as _ct
+                    _u32 = _ct.windll.user32
+                    _hp = _ct.c_void_p
+                    _prot_fg = int(effective_fg or before_fg)
+                    _t0 = time.monotonic()
+                    _end = _t0 + float(settle_sec)
+                    _reverts = 0
+                    _last_rev = 0.0
+                    _sw_until = 0.0
+                    while time.monotonic() < _end:
+                        _fg_n, _rows_n = self._enum_visible_windows_ordered()
+                        _fg_ni = int(_fg_n or 0)
+                        _now_m = time.monotonic()
+                        _fg_cls = ""
+                        _fg_pid = 0
+                        _z_map: dict[int, int] = {}
+                        _cur_watch = set(_watch_h)
+                        for _idx, (_rh, _rp, _ro, _rc, _ra) in enumerate(_rows_n):
+                            _rhi = int(_rh)
+                            _rpi = int(_rp or 0)
+                            _z_map[_rhi] = _idx
+                            if _rhi == _fg_ni:
+                                _fg_cls = str(_rc or "")
+                                _fg_pid = _rpi
+                            if target_pids and _rpi in target_pids and _rpi != _self_pid and _rhi != _main_h and _rhi != _prot_fg and _rc not in self._IGNORED_BG_CLASSES and not self._is_cua_overlay_window(_rhi, _rc, _u32):
+                                _cur_watch.add(_rhi)
+                        if self._is_user_switching_to_hwnd() or _fg_cls in self._SWITCH_UI_CLASSES:
+                            _sw_until = max(_sw_until, _now_m + 1.5)
+                        _fg_is_w = (_fg_ni in _cur_watch) or (bool(target_pids) and _fg_pid in target_pids and _fg_ni != _prot_fg and _fg_cls not in self._IGNORED_BG_CLASSES)
+                        for _wh in _cur_watch:
+                            if self._is_user_clicking_hwnd(_wh) or (_fg_is_w and _fg_ni == _wh and _now_m <= _sw_until):
+                                self._guard_log(f"[BROWSER-TEARDOWN] settle_yield hwnd={_wh}")
+                                return
+                        if _fg_ni and not _fg_is_w and _fg_ni != _prot_fg and _fg_cls not in self._SWITCH_UI_CLASSES and _fg_cls not in self._IGNORED_BG_CLASSES and not self._is_cua_overlay_window(_fg_ni, _fg_cls, _u32) and not self._is_window_cloaked(_fg_ni) and _u32.IsWindow(_hp(_fg_ni)):
+                            _prot_fg = _fg_ni
+                        _prot_z = _z_map.get(_prot_fg)
+                        _above = (_prot_z is not None) and any((_wh in _z_map) and (_z_map[_wh] < _prot_z) for _wh in _cur_watch)
+                        if (_fg_is_w or _above) and _reverts < 40 and (_now_m - _last_rev) >= 0.025 and _prot_fg and _u32.IsWindow(_hp(_prot_fg)):
+                            _last_rev = _now_m
+                            _reverts += 1
+                            for _wh in _cur_watch:
+                                if _wh and _wh != _prot_fg and _u32.IsWindow(_hp(_wh)):
+                                    self._push_agent_hwnd_behind(int(_wh))
+                            if int(_u32.GetForegroundWindow() or 0) != _prot_fg:
+                                self._restore_foreground_window(_prot_fg)
+                            self._guard_log(f"[BROWSER-TEARDOWN] settle_restore revert={_reverts} fg_now={_fg_ni} protected_fg={_prot_fg}")
+                        time.sleep(0.015)
+                    self._guard_log(f"[BROWSER-TEARDOWN] settle_done reverts={_reverts} elapsed_ms={int((time.monotonic() - _t0) * 1000)} protected_fg={_prot_fg}")
+                except Exception as _exc2:
+                    self._guard_log(f"[BROWSER-TEARDOWN] settle_err={_exc2}")
+
+            threading.Thread(target=_td_settle, daemon=True, name="browser-teardown-settle").start()
+        self._guard_log(
+            f"[BROWSER-TEARDOWN] stopped user_claimed={user_claimed} before_fg={before_fg} restored={restored_res}"
+        )
+        return {"user_claimed": user_claimed, "before_fg": before_fg, "restored": restored_res}
 
     def _enforce_agent_guard_once(self) -> bool:
         """Keep tracked agent windows behind ONLY during active agent work + brief settle; yield immediately and persistently to user."""
@@ -5038,7 +6640,7 @@ class WindowApi:
                 self._update_provision_job(acc_id, job_id, active=False, status="failed", error="החשבון לא נמצא", message="שגיאה: החשבון לא נמצא", finished_at=time.time())
                 return
 
-            template_app_id = self._extract_app_id(template_url) or "5d297ebc-b5e7-42b2-9e1c-bf01c7977983"
+            template_app_id = self._extract_app_id(template_url) or "2e9a19fa-43b5-4765-8f32-3cb74f5c9aaf"
             old_studio_url = str(acc.get("studio_url") or "").strip()
             old_app_id = self._extract_app_id(old_studio_url)
             acc_pin = str(acc.get("cloud_pin") or (self._runtime.cfg.cloud_pin if self._runtime else "") or "").strip()
@@ -6596,12 +8198,13 @@ class WindowApi:
     }
   };
 
-  // 6. Thoughts & Task Checklist ONLY Hebrew translation
+  // 6. Thoughts, Task Checklist & Assistant Chat Hebrew translation
   const TR_CACHE = new Map();
   const ORIG_TEXT_MAP = new WeakMap();
   const TRACKED_NODES = new Set();
   const PENDING_TEXTS = new Set();
   const INFLIGHT_TEXTS = new Set();
+  const FAILED_RETRY_AT = new Map();
   let reqSeq = 0;
   let flushTimer = null;
 
@@ -6674,14 +8277,29 @@ class WindowApi:
     "[class*=\"step-plan\"]",
     "[class*=\"step-list\"]",
     "[class*=\"action-history\"]",
-    "[class*=\"tool-call\"]"
+    "[class*=\"tool-call\"]",
+    // Assistant chat response messages as well
+    "ms-console-assistant-response",
+    "ms-console-turn",
+    "ms-chat-turn",
+    "ms-text-chunk",
+    ".v4-prose-markdown",
+    "ms-cmark-node",
+    "[data-turn-role=\"model\"]",
+    "[data-turn-role=\"assistant\"]",
+    "[class*=\"model-turn\"]",
+    "[class*=\"assistant-message\"]",
+    ".model-response",
+    ".turn.output",
+    ".bubble.model"
   ].join(", ");
 
   const NEVER_TR_SEL = [
     "pre", "code", ".inline-code", "kbd", "samp", "svg", "mat-icon", ".material-icons", ".material-symbols-outlined",
-    "script", "style", "textarea", "input", "select", "[contenteditable=\"true\"]",
+    "script", "style", "textarea", "input", "select", "[contenteditable=\"true\"]", "[contenteditable=\"plaintext-only\"]",
     "[class*=\"code-block\"]", "[class*=\"code-container\"]",
     ".command-output", ".command-preview", ".visually-hidden",
+    ".header", "ms-model-selector", "ms-add-media-menu", "ms-stt-button",
     "ms-code-assistant-composer", ".cdk-overlay-pane",
     "[data-gc-no-tr=\"1\"]", "[data-gc-welcome=\"1\"]", "[class*=\"feedback\"]", "[class*=\"attachment\"]", "[class*=\"file-chip\"]"
   ].join(", ");
@@ -6706,16 +8324,17 @@ class WindowApi:
   const shouldTranslateString = (raw) => {
     const t = String(raw || "").trim();
     if (t.length < 2) return false;
-    const he = t.match(/[\u0590-\u05FF]/g);
-    if (he && he.length >= 2) return false;
     const en = t.match(/[A-Za-z]/g);
     if (!en || en.length < 2) return false;
+    const he = t.match(/[\u0590-\u05FF]/g);
+    if (he && he.length >= 2 && he.length >= en.length * 0.45) return false;
     if (/^gemini\s+[\w.-]+$/i.test(t)) return false;
-    if (/^(image|remove file|copy|edit|delete|share|publish|versions|github|secrets|chat|integrations|default)$/i.test(t)) return false;
+    if (/^(image|remove file|copy|edit|delete|share|publish|versions|github|secrets|chat|integrations|default|cancel|close|ok|yes|no)$/i.test(t)) return false;
     if (/\.(png|jpe?g|webp|gif|svg|pdf|py|ts|tsx|js|jsx|html|css|json)$/i.test(t) && !t.includes(" ")) return false;
     if (instantHe(t)) return true;
     if (!t.includes(" ")) return false;
     if (/^(https?:\/\/|\/|[A-Za-z]:\\)/.test(t)) return false;
+    if (/^\d+[\d.,:\s%-]*$/.test(t)) return false;
     return true;
   };
 
@@ -6750,13 +8369,16 @@ class WindowApi:
   const flushTranslateQueue = () => {
     flushTimer = null;
     if (!window.__GC_TR_THOUGHTS__ || !PENDING_TEXTS.size) return;
+    const nowMs = Date.now();
     const batch = [];
     for (const s of Array.from(PENDING_TEXTS)) {
       PENDING_TEXTS.delete(s);
       if (TR_CACHE.has(s) || INFLIGHT_TEXTS.has(s)) continue;
+      const retryAt = FAILED_RETRY_AT.get(s) || 0;
+      if (retryAt > nowMs) continue;
       INFLIGHT_TEXTS.add(s);
       batch.push(s);
-      if (batch.length >= 35) break;
+      if (batch.length >= 25) break;
     }
     if (!batch.length) return;
     const rid = "tr_" + (++reqSeq);
@@ -6767,26 +8389,40 @@ class WindowApi:
           reqId: rid,
           texts: batch
         }));
+      } else {
+        for (const s of batch) INFLIGHT_TEXTS.delete(s);
       }
     } catch (_) {
       for (const s of batch) INFLIGHT_TEXTS.delete(s);
     }
     if (PENDING_TEXTS.size) {
-      flushTimer = setTimeout(flushTranslateQueue, 120);
+      flushTimer = setTimeout(flushTranslateQueue, 200);
     }
   };
 
   const scanAndTranslateThoughts = () => {
     if (!window.__GC_TR_THOUGHTS__) return;
-    const root = document.querySelector("ms-code-assistant-chat");
+    const root = document.querySelector("ms-code-assistant-chat") || document.querySelector("ms-console-embed .console-left-panel");
     if (!root) return;
+    const nowMs = Date.now();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let node;
     while ((node = walker.nextNode())) {
       const parent = node.parentElement;
       if (!parent || !isEligibleThoughtOrTaskNode(parent)) continue;
-      const origSaved = ORIG_TEXT_MAP.get(node);
-      const raw = origSaved !== undefined ? origSaved : (node.nodeValue || "");
+      const liveVal = node.nodeValue || "";
+      const liveTrim = liveVal.trim();
+      let origSaved = ORIG_TEXT_MAP.get(node);
+      if (origSaved !== undefined) {
+        const origTrim = origSaved.trim();
+        const cachedTr = TR_CACHE.get(origTrim);
+        // Handle streaming/updated text nodes replacing content with a new English string
+        if (liveTrim && liveTrim !== origTrim && liveTrim !== cachedTr && shouldTranslateString(liveTrim)) {
+          origSaved = liveVal;
+          ORIG_TEXT_MAP.set(node, liveVal);
+        }
+      }
+      const raw = origSaved !== undefined ? origSaved : liveVal;
       const trimmed = raw.trim();
       if (!shouldTranslateString(trimmed)) continue;
 
@@ -6797,28 +8433,38 @@ class WindowApi:
       const inst = instantHe(trimmed);
       if (inst) {
         TR_CACHE.set(trimmed, inst);
-        if (node.nodeValue.trim() !== inst) applyTranslatedValue(node, trimmed, inst);
+        if (liveTrim !== inst) applyTranslatedValue(node, trimmed, inst);
         continue;
       }
       if (TR_CACHE.has(trimmed)) {
         const tr = TR_CACHE.get(trimmed);
-        if (tr && node.nodeValue.trim() !== tr) applyTranslatedValue(node, trimmed, tr);
+        if (tr && liveTrim !== tr) applyTranslatedValue(node, trimmed, tr);
         continue;
       }
-      if (!INFLIGHT_TEXTS.has(trimmed)) {
+      const retryAt = FAILED_RETRY_AT.get(trimmed) || 0;
+      if (!INFLIGHT_TEXTS.has(trimmed) && retryAt <= nowMs) {
         PENDING_TEXTS.add(trimmed);
       }
     }
     if (PENDING_TEXTS.size && !flushTimer) {
-      flushTimer = setTimeout(flushTranslateQueue, 85);
+      flushTimer = setTimeout(flushTranslateQueue, 110);
     }
   };
 
-  window.__gcOnThoughtTranslations = (reqId, mapObj) => {
-    if (!mapObj || typeof mapObj !== "object") return;
-    for (const [src, dst] of Object.entries(mapObj)) {
-      INFLIGHT_TEXTS.delete(src);
-      if (dst && typeof dst === "string") TR_CACHE.set(src, dst);
+  window.__gcOnThoughtTranslations = (reqId, mapObj, failedList) => {
+    const nowMs = Date.now();
+    if (Array.isArray(failedList)) {
+      for (const s of failedList) {
+        INFLIGHT_TEXTS.delete(s);
+        FAILED_RETRY_AT.set(s, nowMs + 10000);
+      }
+    }
+    if (mapObj && typeof mapObj === "object") {
+      for (const [src, dst] of Object.entries(mapObj)) {
+        INFLIGHT_TEXTS.delete(src);
+        FAILED_RETRY_AT.delete(src);
+        if (dst && typeof dst === "string") TR_CACHE.set(src, dst);
+      }
     }
     if (!window.__GC_TR_THOUGHTS__) return;
     for (const node of Array.from(TRACKED_NODES)) {
@@ -7292,32 +8938,46 @@ class WindowApi:
     def _translate_thoughts_batch_bg(self, entry: dict[str, Any], req_id: str, texts: list[str]) -> None:
         if not texts:
             return
-        from .chat_bridge import _instant_hebrew_header, _translate_en_to_he
+        from .chat_bridge import _instant_hebrew_header, _translate_batch_en_to_he
 
         results: dict[str, str] = {}
+        to_fetch: list[str] = []
         for item in texts[:40]:
             src = str(item or "").strip()
             if not src:
                 continue
             with self._tr_lock:
                 cached = self._tr_cache.get(src)
-            if cached is None:
-                inst = _instant_hebrew_header(src)
-                cached = inst if inst is not None else _translate_en_to_he(src)
-                with self._tr_lock:
-                    if len(self._tr_cache) > 2500:
-                        self._tr_cache.clear()
-                    self._tr_cache[src] = cached
-            if cached:
+            if cached is not None:
                 results[src] = cached
+                continue
+            inst = _instant_hebrew_header(src)
+            if inst is not None:
+                with self._tr_lock:
+                    if len(self._tr_cache) > 3000:
+                        self._tr_cache.clear()
+                    self._tr_cache[src] = inst
+                results[src] = inst
+                continue
+            to_fetch.append(src)
 
-        if not results:
+        failed: list[str] = []
+        if to_fetch:
+            fetched, failed = _translate_batch_en_to_he(to_fetch)
+            with self._tr_lock:
+                if len(self._tr_cache) > 3000:
+                    self._tr_cache.clear()
+                for src, dst in fetched.items():
+                    self._tr_cache[src] = dst
+                    results[src] = dst
+
+        if not results and not failed:
             return
         wv = entry.get("wv")
         main_native = getattr(self._window, "native", None) if self._window is not None else None
         if wv is None or main_native is None or not entry.get("ready"):
             return
-        js = f"window.__gcOnThoughtTranslations && window.__gcOnThoughtTranslations({json.dumps(req_id)}, {json.dumps(results, ensure_ascii=False)});"
+        js = f"window.__gcOnThoughtTranslations && window.__gcOnThoughtTranslations({json.dumps(req_id)}, {json.dumps(results, ensure_ascii=False)}, {json.dumps(failed, ensure_ascii=False)});"
         try:
             from System import Action  # type: ignore
 
@@ -9615,6 +11275,12 @@ def _cleanup_existing_cua_instances(port: int, base_dir: Path, profile_dir: Path
 
 def _handle_toast_uri_cli(uri_str: str) -> int:
     try:
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                ctypes.windll.user32.AllowSetForegroundWindow(ctypes.c_uint(0xFFFFFFFF))
+            except Exception:
+                pass
         parsed = urllib.parse.urlparse(str(uri_str or "").strip())
         qs = urllib.parse.parse_qs(parsed.query)
         port_raw = (qs.get("port") or [""])[0]

@@ -15,9 +15,9 @@ APP_VERSION = "2.0.3"
 APP_NAME = "Gemini Control"
 UPDATE_URL = "https://api.github.com/repos/ba0527689720-art/G-Control/releases/latest"
 UPDATE_WEB_LATEST_URL = "https://github.com/ba0527689720-art/G-Control/releases/latest"
-CONTAINER_REPO_URL = "https://github.com/fffi87/G.C"
-CONTAINER_ATOM_URL = "https://github.com/fffi87/G.C/commits/main.atom"
-CONTAINER_RAW_BASE = "https://raw.githubusercontent.com/fffi87/G.C/main"
+CONTAINER_REPO_URL = "https://github.com/ba0527689720-art/G.C.I"
+CONTAINER_ATOM_URL = "https://github.com/ba0527689720-art/G.C.I/commits/main.atom"
+CONTAINER_RAW_BASE = "https://raw.githubusercontent.com/ba0527689720-art/G.C.I/main"
 
 _SSL_CONFIGURED = False
 

@@ -258,13 +258,21 @@ class LocalEnvironmentToolset:
             if not resolved.is_dir():
                 return {"status": "error", "error": f"Not a directory: {path}"}
             items = []
-            for entry in sorted(resolved.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-                stat = entry.stat()
+            with os.scandir(resolved) as it:
+                entries_raw = list(it)
+            entries_raw.sort(key=lambda e: (not e.is_dir(follow_symlinks=False), e.name.lower()))
+            for entry in entries_raw:
+                try:
+                    is_d = entry.is_dir(follow_symlinks=False)
+                    sz = 0 if is_d else entry.stat(follow_symlinks=False).st_size
+                except OSError:
+                    is_d = False
+                    sz = 0
                 items.append({
                     "name": entry.name,
-                    "path": str(entry),
-                    "is_dir": entry.is_dir(),
-                    "size_bytes": 0 if entry.is_dir() else stat.st_size,
+                    "path": entry.path,
+                    "is_dir": is_d,
+                    "size_bytes": sz,
                 })
             return {"status": "ok", "path": str(resolved), "entries": items, "count": len(items)}
         except Exception as exc:

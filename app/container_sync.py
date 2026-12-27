@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Monitor container repository updates (fffi87/G.C) and emit repeating update directives until acknowledged."""
+"""Monitor container repository updates (ba0527689720-art/G.C.I) and emit repeating update directives until acknowledged."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def is_relevant_container_file(rel_path: str) -> bool:
 
 
 class ContainerSyncMonitor:
-    """Checks fffi87/G.C commits without hitting GitHub API rate limits and tracks per-server ACK state."""
+    """Checks ba0527689720-art/G.C.I commits without hitting GitHub API rate limits and tracks per-server ACK state."""
 
     CHECK_INTERVAL_SEC = 15 * 60.0
 

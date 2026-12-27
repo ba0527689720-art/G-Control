@@ -11,6 +11,7 @@ import re
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
@@ -60,7 +61,7 @@ def _needs_hebrew_translation(text: str) -> bool:
     if en_cnt < 2:
         return False
     he_cnt = len(_HE_CHAR_RE.findall(s))
-    if he_cnt > en_cnt * 1.4:
+    if he_cnt >= 2 and he_cnt >= en_cnt * 0.45:
         return False
     return True
 
@@ -146,41 +147,194 @@ def _instant_hebrew_header(text: str) -> str | None:
     return None
 
 
-def _translate_en_to_he(text: str) -> str:
-    clean = (text or "").strip()
-    if not clean:
-        return ""
-    inst = _instant_hebrew_header(clean)
-    if inst is not None:
-        return inst
-    if not _needs_hebrew_translation(clean):
-        return clean
+_TR_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+_TR_COOLDOWN_LOCK = threading.Lock()
+_TR_ENDPOINT_COOLDOWN_UNTIL: dict[str, float] = {}
 
-    # Split into chunks <= 1400 chars along newlines
+
+def _tr_ep_ready(name: str) -> bool:
+    with _TR_COOLDOWN_LOCK:
+        return time.monotonic() >= _TR_ENDPOINT_COOLDOWN_UNTIL.get(name, 0.0)
+
+
+def _tr_ep_cooldown(name: str, sec: float = 45.0) -> None:
+    with _TR_COOLDOWN_LOCK:
+        _TR_ENDPOINT_COOLDOWN_UNTIL[name] = max(_TR_ENDPOINT_COOLDOWN_UNTIL.get(name, 0.0), time.monotonic() + sec)
+
+
+def _tr_clients5_batch(texts: list[str]) -> list[str | None] | None:
+    """Translate up to ~20 strings in a single POST request via clients5 (avoids 429 rate-limits)."""
+    if not texts or not _tr_ep_ready("clients5"):
+        return None
+    try:
+        data = urllib.parse.urlencode([("q", t) for t in texts]).encode("utf-8")
+        url = "https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=he"
+        req = urllib.request.Request(
+            url,
+            data=data,
+            headers={
+                "User-Agent": _TR_UA,
+                "Content-Type": "application/x-www-form-urlencoded; charset=utf-8",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=7.5) as resp:
+            parsed = json.loads(resp.read().decode("utf-8"))
+        if not isinstance(parsed, list):
+            return None
+        out: list[str | None] = []
+        for item in parsed:
+            if isinstance(item, str):
+                out.append(item.strip())
+            elif isinstance(item, list) and item and isinstance(item[0], str):
+                out.append(item[0].strip())
+            else:
+                out.append(None)
+        if len(out) != len(texts):
+            return None
+        return out
+    except urllib.error.HTTPError as exc:
+        if exc.code in (429, 403):
+            _tr_ep_cooldown("clients5", 45.0 if exc.code == 429 else 120.0)
+        return None
+    except Exception:
+        return None
+
+
+def _tr_single_fallback(text: str) -> str | None:
+    """Single-string fallback across dict-chrome-ex and MyMemory."""
+    q = urllib.parse.quote(text)
+    if _tr_ep_ready("dict_chrome_ex"):
+        try:
+            url = f"https://translate.googleapis.com/translate_a/single?client=dict-chrome-ex&sl=en&tl=he&dt=t&q={q}"
+            req = urllib.request.Request(url, headers={"User-Agent": _TR_UA})
+            with urllib.request.urlopen(req, timeout=5.5) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            translated = "".join(str(seg[0]) for seg in (data[0] or []) if seg and seg[0]).strip()
+            if translated and translated != text:
+                return translated
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 403):
+                _tr_ep_cooldown("dict_chrome_ex", 45.0 if exc.code == 429 else 120.0)
+        except Exception:
+            pass
+    if len(text) <= 480 and _tr_ep_ready("mymemory"):
+        try:
+            url = f"https://api.mymemory.translated.net/get?q={q}&langpair=en|he"
+            req = urllib.request.Request(url, headers={"User-Agent": _TR_UA})
+            with urllib.request.urlopen(req, timeout=6.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            translated = str(((data or {}).get("responseData") or {}).get("translatedText") or "").strip()
+            if translated and translated != text and "MYMEMORY WARNING" not in translated.upper():
+                return translated
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 403):
+                _tr_ep_cooldown("mymemory", 60.0)
+        except Exception:
+            pass
+    return None
+
+
+def _translate_long_en_to_he(text: str) -> str | None:
     chunks: list[str] = []
     cur = ""
-    for line in clean.splitlines(keepends=True):
-        if len(cur) + len(line) > 1400 and cur:
+    for line in text.splitlines(keepends=True):
+        if len(cur) + len(line) > 1200 and cur:
             chunks.append(cur)
             cur = line
         else:
             cur += line
     if cur:
         chunks.append(cur)
-
+    chunks = chunks[:8]
+    batch_res = _tr_clients5_batch(chunks)
+    if batch_res is not None and any(batch_res):
+        joined = "\n".join((r if r else c) for r, c in zip(batch_res, chunks)).strip()
+        if joined and _HE_CHAR_RE.search(joined):
+            return joined
     out_parts: list[str] = []
-    for chunk in chunks[:6]:
-        try:
-            q = urllib.parse.quote(chunk)
-            url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=he&dt=t&q={q}"
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=4.5) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-            translated = "".join(str(seg[0]) for seg in (data[0] or []) if seg and seg[0])
-            out_parts.append(translated.strip() if translated else chunk)
-        except Exception:
-            out_parts.append(chunk)
-    return "\n".join(out_parts).strip() or clean
+    any_ok = False
+    for c in chunks:
+        tr = _tr_single_fallback(c)
+        if tr:
+            any_ok = True
+            out_parts.append(tr)
+        else:
+            out_parts.append(c)
+    return "\n".join(out_parts).strip() if any_ok else None
+
+
+def _translate_batch_en_to_he(texts: list[str]) -> tuple[dict[str, str], list[str]]:
+    """Batch-translate English strings to Hebrew. Returns (translated_map, failed_list)."""
+    results: dict[str, str] = {}
+    failed: list[str] = []
+    unique_pending: list[str] = []
+    seen: set[str] = set()
+    long_items: list[str] = []
+
+    for raw in texts:
+        s = str(raw or "").strip()
+        if not s or s in seen:
+            continue
+        seen.add(s)
+        inst = _instant_hebrew_header(s)
+        if inst is not None:
+            results[s] = inst
+            continue
+        if not _needs_hebrew_translation(s):
+            results[s] = s
+            continue
+        if len(s) > 1200:
+            long_items.append(s)
+        else:
+            unique_pending.append(s)
+
+    # Chunk pending strings by count (<=20) and total chars (<=3200)
+    idx = 0
+    while idx < len(unique_pending):
+        group: list[str] = []
+        total_len = 0
+        while idx < len(unique_pending) and len(group) < 20:
+            cand = unique_pending[idx]
+            if group and total_len + len(cand) > 3200:
+                break
+            group.append(cand)
+            total_len += len(cand)
+            idx += 1
+        batch_out = _tr_clients5_batch(group)
+        if batch_out is not None:
+            for src, dst in zip(group, batch_out):
+                if dst and (dst != src or _HE_CHAR_RE.search(dst)):
+                    results[src] = dst
+                else:
+                    fb = _tr_single_fallback(src)
+                    if fb:
+                        results[src] = fb
+                    else:
+                        failed.append(src)
+        else:
+            for src in group:
+                fb = _tr_single_fallback(src)
+                if fb:
+                    results[src] = fb
+                else:
+                    failed.append(src)
+
+    for src in long_items[:4]:
+        tr = _translate_long_en_to_he(src)
+        if tr:
+            results[src] = tr
+        else:
+            failed.append(src)
+
+    return results, failed
+
+
+def _translate_en_to_he(text: str) -> str:
+    clean = (text or "").strip()
+    if not clean:
+        return ""
+    res_map, _failed = _translate_batch_en_to_he([clean])
+    return res_map.get(clean, clean)
 
 
 _JS_FIND_PROMPT_HELPER = r"""
@@ -1881,9 +2035,11 @@ class StudioChatBridge:
                 continue
             k = self._cache_key(text)
             try:
-                he = _translate_en_to_he(text)
-                with self._tr_lock:
-                    self._tr_cache[k] = he
+                tr_map, failed = _translate_batch_en_to_he([text])
+                he = tr_map.get(text.strip())
+                if he and text.strip() not in failed:
+                    with self._tr_lock:
+                        self._tr_cache[k] = he
             except Exception:
                 pass
             finally:

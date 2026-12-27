@@ -111,6 +111,8 @@ class CuaDriverAdapter:
         self._proc: subprocess.Popen[str] | None = None
         self._req_id = 0
         self._initialized = False
+        self._screen_dims_cache: tuple[int, int] | None = None
+        self._screen_dims_ts: float = 0.0
 
     def _resolve_executable(self) -> str:
         if self.cua_driver_exe.exists() and self.cua_driver_exe.is_file():
@@ -362,19 +364,26 @@ class CuaDriverAdapter:
         except Exception as exc:
             return {"success": False, "output": str(exc)}
 
-    def screen_dimensions(self) -> tuple[int, int]:
+    def screen_dimensions(self, *, force: bool = False) -> tuple[int, int]:
+        now = time.monotonic()
+        if not force and self._screen_dims_cache is not None and (now - self._screen_dims_ts) < 30.0:
+            return self._screen_dims_cache
         try:
             scr = self.call_tool("get_screen_size", {})
             sw = int(scr.get("width") or 1680)
             sh = int(scr.get("height") or 1050)
+            self._screen_dims_cache = (sw, sh)
+            self._screen_dims_ts = time.monotonic()
             return sw, sh
         except Exception:
-            return 1680, 1050
+            return self._screen_dims_cache or (1680, 1050)
 
-    def legacy_desktop_capture(self, *, max_image_dimension: int | None = None, session: str | None = None) -> dict[str, Any]:
+    def legacy_desktop_capture(self, *, max_image_dimension: int | None = None, session: str | None = None, save_file: bool = False) -> dict[str, Any]:
         """Routes legacy /screenshot or action='screenshot' to official cua-driver get_desktop_state."""
+        args: dict[str, Any] = {}
         out_path = self.captures_dir / "latest_desktop_state.png"
-        args: dict[str, Any] = {"screenshot_out_file": str(out_path)}
+        if save_file:
+            args["screenshot_out_file"] = str(out_path)
         if session:
             args["session"] = session
         if max_image_dimension is not None:
@@ -382,7 +391,7 @@ class CuaDriverAdapter:
         res = self.call_tool("get_desktop_state", args)
         sw, sh = self.screen_dimensions()
         res["screen_resolution"] = {"width": sw, "height": sh}
-        if res.get("success") and not res.get("screenshot") and out_path.exists():
+        if save_file and res.get("success") and not res.get("screenshot") and out_path.exists():
             raw_bytes = out_path.read_bytes()
             res["screenshot"] = base64.b64encode(raw_bytes).decode("ascii")
             res["screenshot_file_path"] = str(out_path)

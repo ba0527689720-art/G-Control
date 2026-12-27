@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import os
+import socket
 import struct
 import sys
 import threading
@@ -19,6 +20,7 @@ from typing import Any, Callable
 import requests
 
 from .config import ServerConfig, configure_system_ssl
+from .image_opt import optimize_screenshot_bytes
 
 configure_system_ssl()
 
@@ -30,7 +32,7 @@ def encode_cuab_frame(header_obj: dict[str, Any], payload: bytes = b"") -> bytes
     return BINARY_MAGIC + struct.pack(">I", len(hdr_bytes)) + hdr_bytes + payload
 
 
-def _extract_binary_result(res: Any) -> tuple[Any, bytes | None, dict[str, Any] | None]:
+def _extract_binary_result(res: Any, action: str = "") -> tuple[Any, bytes | None, dict[str, Any] | None]:
     """Extract large screenshot or media bytes from an action result for binary CUAB framing."""
     if not isinstance(res, dict):
         return res, None, None
@@ -41,6 +43,8 @@ def _extract_binary_result(res: Any) -> tuple[Any, bytes | None, dict[str, Any] 
     mime_type = "image/png"
     if images and isinstance(images[0], dict):
         mime_type = str(images[0].get("mime_type") or mime_type)
+        if not b64:
+            b64 = images[0].get("data_base64")
 
     raw_bytes: bytes | None = None
     if isinstance(file_path, str) and file_path.strip():
@@ -57,10 +61,11 @@ def _extract_binary_result(res: Any) -> tuple[Any, bytes | None, dict[str, Any] 
             raw_bytes = None
 
     if raw_bytes:
-        if raw_bytes.startswith(b"\xff\xd8\xff"):
-            mime_type = "image/jpeg"
-        elif raw_bytes.startswith(b"\x89PNG"):
-            mime_type = "image/png"
+        raw_bytes, mime_type = optimize_screenshot_bytes(
+            raw_bytes,
+            mime_type=mime_type,
+            action=action,
+        )
         clean_res = {k: v for k, v in res.items() if k not in ("screenshot", "screenshotBase64", "images")}
         return clean_res, raw_bytes, {"kind": "screenshot", "mimeType": mime_type}
 
@@ -627,7 +632,7 @@ class CloudRelayManager:
         self._on_connected_fn = on_connected_fn
         self._on_binary_capability_fn = on_binary_capability_fn
         self.cookie_store = CloudCookieStore(cfg.cloud_auth_file)
-        self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="cloud-act")
+        self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix="cloud-act")
 
         self._lock = threading.RLock()
         self._gen = 0
@@ -941,6 +946,12 @@ class CloudRelayManager:
             ) as ws:
                 if stop_ev.is_set():
                     return "stopped"
+                try:
+                    _ws_sock = ws.transport.get_extra_info("socket") if getattr(ws, "transport", None) else None
+                    if _ws_sock is not None:
+                        _ws_sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except Exception:
+                    pass
 
                 pc_info = self._build_pc_info("websocket")
                 await ws.send(json.dumps({
@@ -1053,7 +1064,7 @@ class CloudRelayManager:
                     with self._lock:
                         self.commands_executed += 1
                     if ws_supports_binary:
-                        clean_res, raw_bytes, bin_meta = _extract_binary_result(res)
+                        clean_res, raw_bytes, bin_meta = _extract_binary_result(res, action=action)
                         if raw_bytes is not None and bin_meta is not None:
                             frame = encode_cuab_frame(
                                 {
@@ -1075,6 +1086,87 @@ class CloudRelayManager:
                     async with send_lock:
                         await ws.send(json.dumps(payload, ensure_ascii=False))
 
+                async def _run_batch(msg_obj: dict[str, Any]) -> None:
+                    raw_steps = msg_obj.get("steps")
+                    steps = raw_steps if isinstance(raw_steps, list) else []
+                    parallel = bool(msg_obj.get("parallel", False))
+                    stop_on_error = bool(msg_obj.get("stopOnError", False))
+                    action_id = msg_obj.get("actionId")
+
+                    def _exec_one(st_obj: Any) -> dict[str, Any]:
+                        if not isinstance(st_obj, dict):
+                            return {"success": False, "error": "Invalid step object"}
+                        st_act = str(st_obj.get("action") or "exec")
+                        st_params = st_obj.get("params") if isinstance(st_obj.get("params"), dict) else {}
+                        try:
+                            out = self._execute_fn(st_act, st_params)
+                            return out if isinstance(out, dict) else {"success": True, "result": out}
+                        except Exception as exc:
+                            return {"success": False, "error": str(exc)}
+
+                    def _run_seq() -> list[dict[str, Any]]:
+                        out_list: list[dict[str, Any]] = []
+                        for st in steps:
+                            r = _exec_one(st)
+                            out_list.append(r)
+                            if stop_on_error and r.get("success") is False:
+                                break
+                        return out_list
+
+                    try:
+                        if parallel and len(steps) > 1:
+                            results = list(await asyncio.gather(*(loop.run_in_executor(self._executor, _exec_one, st) for st in steps)))
+                        else:
+                            results = await loop.run_in_executor(self._executor, _run_seq)
+                    except Exception as exc:
+                        results = [{"success": False, "error": str(exc)}]
+
+                    with self._lock:
+                        self.commands_executed += len(results)
+
+                    last_bin_bytes: bytes | None = None
+                    last_bin_meta: dict[str, Any] | None = None
+                    cleaned_results: list[dict[str, Any]] = []
+                    for idx, r in enumerate(results):
+                        st_act = str(steps[idx].get("action") or "") if idx < len(steps) and isinstance(steps[idx], dict) else ""
+                        if ws_supports_binary:
+                            c_res, b_bytes, b_meta = _extract_binary_result(r, action=st_act)
+                            if b_bytes is not None and b_meta is not None:
+                                last_bin_bytes = b_bytes
+                                last_bin_meta = b_meta
+                            cleaned_results.append(c_res if isinstance(c_res, dict) else {"result": c_res})
+                        else:
+                            cleaned_results.append(r)
+
+                    batch_res: dict[str, Any] = {
+                        "success": all((r.get("success") is not False) for r in cleaned_results) if cleaned_results else True,
+                        "batch": True,
+                        "parallel": parallel,
+                        "count": len(cleaned_results),
+                        "results": cleaned_results,
+                    }
+                    if ws_supports_binary and last_bin_bytes is not None and last_bin_meta is not None:
+                        frame = encode_cuab_frame(
+                            {
+                                "type": "PC_ACTION_RESULT",
+                                "actionId": action_id,
+                                "result": batch_res,
+                                "_binaryMeta": last_bin_meta,
+                            },
+                            last_bin_bytes,
+                        )
+                        async with send_lock:
+                            await ws.send(frame)
+                        return
+
+                    payload = {
+                        "type": "PC_ACTION_RESULT",
+                        "actionId": action_id,
+                        "result": batch_res,
+                    }
+                    async with send_lock:
+                        await ws.send(json.dumps(payload, ensure_ascii=False))
+
                 try:
                     async for raw in ws:
                         last_rx_at = time.time()
@@ -1090,6 +1182,10 @@ class CloudRelayManager:
                         mtype = msg.get("type")
                         if mtype == "EXECUTE_PC_ACTION":
                             t = asyncio.create_task(_run_command(msg))
+                            in_flight.add(t)
+                            t.add_done_callback(in_flight.discard)
+                        elif mtype == "EXECUTE_PC_BATCH":
+                            t = asyncio.create_task(_run_batch(msg))
                             in_flight.add(t)
                             t.add_done_callback(in_flight.discard)
                         elif mtype == "PC_PONG":

@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import queue
 import secrets
 import socket
 import subprocess
@@ -664,6 +665,10 @@ class ControlBridgeRuntime:
         self._logs: deque[str] = deque(maxlen=250)
         self._log_lock = threading.Lock()
         self._log_file = cfg.logs_dir / "cua-control.log"
+        self._log_queue: queue.SimpleQueue[tuple[str, str]] = queue.SimpleQueue()
+        self._log_dir_ready = False
+        self._log_write_count = 0
+        self._start_log_writer()
         self.updater = UpdateManager(log_fn=self.log)
         self.container_sync = ContainerSyncMonitor(cfg=cfg, log_fn=self.log)
         self._advice_notes: deque[str] = deque(maxlen=50)
@@ -685,6 +690,7 @@ class ControlBridgeRuntime:
         self._computer_selected_pid: int = 0
         self._computer_selected_hwnds: set[int] = set()
         self._active_cua_sessions: set[str] = set()
+        self._existing_profile_browsers: dict[str, tuple[set[int], set[int]]] = {}
         self._last_cua_action_ts: float = 0.0
         self._cua_cache: dict[str, Any] = {}
         self._cua_cache_ts: float = 0.0
@@ -855,19 +861,40 @@ class ControlBridgeRuntime:
         except Exception as exc:
             self.log(f"שגיאה בהחלפת חיבור הענן לחשבון: {exc}")
 
+    def _start_log_writer(self) -> None:
+        def _writer() -> None:
+            while True:
+                try:
+                    first = self._log_queue.get()
+                    batch = [first]
+                    while True:
+                        try:
+                            batch.append(self._log_queue.get_nowait())
+                        except queue.Empty:
+                            break
+                    with self._log_lock:
+                        if not self._log_dir_ready:
+                            self.cfg.logs_dir.mkdir(parents=True, exist_ok=True)
+                            self._log_dir_ready = True
+                        self._log_write_count += len(batch)
+                        if self._log_write_count >= 50:
+                            self._log_write_count = 0
+                            if self._log_file.exists() and self._log_file.stat().st_size > 2 * 1024 * 1024:
+                                tail = self._log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
+                                self._log_file.write_text("\n".join(tail) + "\n", encoding="utf-8")
+                        with open(self._log_file, "a", encoding="utf-8") as fp:
+                            fp.writelines(f"[{ds}] {msg}\n" for ds, msg in batch)
+                except Exception:
+                    time.sleep(0.1)
+
+        threading.Thread(target=_writer, daemon=True, name="log-writer").start()
+
     def log(self, message: str) -> None:
         stamp = time.strftime("%H:%M:%S")
         line = f"● {stamp} {message}"
         self._logs.append(line)
         try:
-            with self._log_lock:
-                self.cfg.logs_dir.mkdir(parents=True, exist_ok=True)
-                if self._log_file.exists() and self._log_file.stat().st_size > 2 * 1024 * 1024:
-                    tail = self._log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-400:]
-                    self._log_file.write_text("\n".join(tail) + "\n", encoding="utf-8")
-                day_stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-                with open(self._log_file, "a", encoding="utf-8") as fp:
-                    fp.write(f"[{day_stamp}] {message}\n")
+            self._log_queue.put((time.strftime("%Y-%m-%d %H:%M:%S"), message))
         except Exception:
             pass
 
@@ -978,6 +1005,47 @@ class ControlBridgeRuntime:
                     pass
         threading.Thread(target=_watch, daemon=True, name="task-done-watch").start()
 
+    def _record_existing_profile_browser(self, session_name: str, pids: set[int], hwnds: set[int]) -> None:
+        clean_p = {int(x) for x in pids if x}
+        clean_h = {int(x) for x in hwnds if x}
+        if not clean_p and not clean_h:
+            return
+        sess_key = str(session_name or "default").strip().lower() or "default"
+        with self._state_lock:
+            prev_p, prev_h = self._existing_profile_browsers.get(sess_key, (set(), set()))
+            self._existing_profile_browsers[sess_key] = (prev_p | clean_p, prev_h | clean_h)
+
+    def _call_end_session_guarded(self, args: dict[str, Any]) -> dict[str, Any]:
+        sess_key = str(args.get("session") or "default").strip().lower() or "default"
+        td_pids: set[int] = set()
+        td_hwnds: set[int] = set()
+        with self._state_lock:
+            owned = self._existing_profile_browsers.pop(sess_key, None)
+            if owned is not None:
+                o_pids, o_hwnds = owned
+                other_pids: set[int] = set()
+                other_hwnds: set[int] = set()
+                for _op, _oh in self._existing_profile_browsers.values():
+                    other_pids.update(_op)
+                    other_hwnds.update(_oh)
+                td_pids = {int(p) for p in o_pids if int(p) not in other_pids}
+                td_hwnds = {int(h) for h in o_hwnds if int(h) not in other_hwnds}
+        d_api = getattr(self, "desktop_api", None)
+        td_handle = None
+        if (td_pids or td_hwnds) and d_api is not None and hasattr(d_api, "start_browser_teardown_guard"):
+            try:
+                td_handle = d_api.start_browser_teardown_guard(pids=td_pids, hwnds=td_hwnds)
+            except Exception:
+                td_handle = None
+        try:
+            return self.cua.call_tool("end_session", args)
+        finally:
+            if td_handle is not None and hasattr(d_api, "stop_browser_teardown_guard"):
+                try:
+                    d_api.stop_browser_teardown_guard(td_handle, settle_sec=6.0)
+                except Exception:
+                    pass
+
     def _cleanup_cua_after_task(self) -> None:
         """Auto-release any forgotten computer selection, named cua-driver session, and window guard when chat finishes."""
         def _do_cleanup() -> None:
@@ -1002,7 +1070,7 @@ class ControlBridgeRuntime:
                     pass
             for sess in sessions:
                 try:
-                    self.cua.call_tool("end_session", {"session": sess})
+                    self._call_end_session_guarded({"session": sess})
                     cleaned.append(f"end_session:{sess}")
                 except Exception:
                     pass
@@ -1021,6 +1089,8 @@ class ControlBridgeRuntime:
         bg_guard = bool(getattr(self.cfg, "agent_background_launch", True))
         is_focus, reason = detect_focus_steal(act, params, agent_background_launch=bg_guard)
         if not is_focus or explicit_confirmed or confirmation_id:
+            if is_focus and (explicit_confirmed or confirmation_id):
+                self._untrack_guard_from_params(params, claim=True)
             return None
         pol = str(getattr(self.cfg, "focus_steal_policy", "ask") or "ask").strip().lower()
         if pol == "allow":
@@ -1064,6 +1134,7 @@ class ControlBridgeRuntime:
             }
         if decision is True:
             self.log(f"גניבת פוקוס אושרה ע\"י המשתמש: {act_he}")
+            self._untrack_guard_from_params(params, claim=True)
             return None
         self.log(f"גניבת פוקוס נדחתה ע\"י המשתמש: {act_he}")
         return {
@@ -1072,6 +1143,71 @@ class ControlBridgeRuntime:
             "code": "focus_steal_denied_by_user",
             "error": f"User denied focus-stealing action: {reason}",
         }
+
+    @staticmethod
+    def _get_browser_prepare_ctx(act: str, params: dict[str, Any]) -> tuple[bool, bool, dict[str, Any]]:
+        a = (act or "").strip().lower()
+        p = params if isinstance(params, dict) else {}
+        is_prep = False
+        prep_args: dict[str, Any] = {}
+        if a == "browser_prepare":
+            is_prep = True
+            prep_args = p
+        elif a == "browser" and str(p.get("action") or "").strip().lower() in ("browser_prepare", "prepare"):
+            is_prep = True
+            prep_args = p.get("arguments") if isinstance(p.get("arguments"), dict) else p
+        strat = prep_args.get("strategy") if isinstance(prep_args, dict) else None
+        is_existing = is_prep and isinstance(strat, dict) and str(strat.get("kind") or "").strip().lower() == "existing_profile"
+        return is_prep, is_existing, prep_args
+
+    def _check_browser_consent_gate(self, act: str, act_he: str, params: dict[str, Any], *, confirmation_id: str | None, explicit_confirmed: bool) -> tuple[dict[str, Any] | None, bool]:
+        _is_prep, is_existing, _prep_args = self._get_browser_prepare_ctx(act, params)
+        if not is_existing:
+            return None, False
+        if explicit_confirmed or confirmation_id:
+            return None, True
+        target_str = _format_target(act, params)
+        hint_lines = [
+            "הסוכן מבקש להפעיל חיבור שליטה על חלון הדפדפן הפתוח.",
+            "לחיצה על 'אשר' תאשר אוטומטית את חלונית ההרשאה בדפדפן ותחזיר אותך לחלון הקודם.",
+        ]
+        if target_str and target_str != "-":
+            hint_lines.append(f"יעד: {target_str}")
+        conf = self.policy.create_pending_confirmation(
+            act,
+            hint="\n".join(hint_lines),
+            kind="browser_consent",
+            title_he="נדרש אישור השתלטות על הדפדפן",
+            payload={"tool": act, "args": params, "kind": "browser_consent", "target": target_str},
+        )
+        conf_dump = conf.model_dump()
+        self.log(f"ממתין לאישור השתלטות על הדפדפן בתוכנה ובהתראה: {act_he}")
+        self._notify_confirmation_required(conf_dump)
+        decision = self.policy.wait_for_confirmation(
+            conf.confirmation_id,
+            timeout_s=60.0,
+            stop_check=lambda: self.get_execution_state() == "stopped",
+        )
+        if decision is None:
+            self.policy.resolve_confirmation(conf.confirmation_id, confirmed=False)
+            self._notify_confirmation_resolved(conf.confirmation_id, False)
+            self.log(f"בקשת אישור השתלטות על הדפדפן פגה (ללא תגובה): {act_he}")
+            return {
+                "success": False,
+                "status": "denied",
+                "code": "browser_consent_denied_by_user",
+                "error": "Browser takeover approval timed out without user confirmation.",
+            }, False
+        if decision is True:
+            self.log(f"השתלטות על הדפדפן אושרה ע\"י המשתמש — מאשר אוטומטית בדפדפן: {act_he}")
+            return None, True
+        self.log(f"השתלטות על הדפדפן נדחתה ע\"י המשתמש: {act_he}")
+        return {
+            "success": False,
+            "status": "denied",
+            "code": "browser_consent_denied_by_user",
+            "error": "User denied browser takeover approval.",
+        }, False
 
     def _notify_confirmation_required(self, conf_dict: dict[str, Any]) -> None:
         with self._cb_lock:
@@ -1108,8 +1244,16 @@ class ControlBridgeRuntime:
 
     def _get_cached_driver_meta(self, *, force: bool = False) -> dict[str, Any]:
         now = time.time()
-        if not force and self._cua_cache and (now - self._cua_cache_ts) < 12.0:
+        cua_busy = bool(getattr(self.cua, "_lock", None) is not None and self.cua._lock.locked())
+        if not force and self._cua_cache and ((now - self._cua_cache_ts) < 12.0 or cua_busy):
             return dict(self._cua_cache)
+        if not force and cua_busy:
+            return {
+                "cua_connected": True,
+                "cua_version": "",
+                "resolution": [1680, 1050],
+                "driver_config": {},
+            }
         cua_connected = False
         cua_version = ""
         sw, sh = 1680, 1050
@@ -1141,6 +1285,8 @@ class ControlBridgeRuntime:
         return {
             "server": "cua-control-server",
             "driver": "cua-driver",
+            "version": APP_VERSION,
+            "app_version": APP_VERSION,
             "port": self.cfg.port,
             "os": sys.platform,
             "platform": sys.platform,
@@ -1396,27 +1542,33 @@ class ControlBridgeRuntime:
 
         confirmation_id = params.get("confirmation_id")
         explicit_confirmed = bool(params.get("confirmed", False))
-
-        decision, conf = self.policy.evaluate(
-            act,
-            params,
-            confirmation_id=confirmation_id,
-            explicit_confirmed=explicit_confirmed,
-        )
+        _is_prep_req, _is_existing_req, _ = self._get_browser_prepare_ctx(act, params)
         act_he = _action_label_he(act, params)
-        if decision == Decision.ASK_USER and conf is not None:
-            conf_dump = conf.model_dump()
-            self.log(f"ממתין לאישור משתמש: {act_he} ({_format_target(act, params)})")
-            self._notify_confirmation_required(conf_dump)
-            return {
-                "success": False,
-                "status": "confirmation_required",
-                "requires_confirmation": True,
-                "tool_confirmation": conf_dump,
-            }
-        if decision == Decision.DENY:
-            self.log(f"פעולה נדחתה או חסומה בהגדרות הכלים: {act_he}")
-            return {"success": False, "status": "denied", "error": f"Action '{act}' was rejected or disabled."}
+
+        if _is_existing_req:
+            if self.policy.get_tool_permission(act) == "disabled":
+                self.log(f"פעולה נדחתה או חסומה בהגדרות הכלים: {act_he}")
+                return {"success": False, "status": "denied", "error": f"Action '{act}' was rejected or disabled."}
+        else:
+            decision, conf = self.policy.evaluate(
+                act,
+                params,
+                confirmation_id=confirmation_id,
+                explicit_confirmed=explicit_confirmed,
+            )
+            if decision == Decision.ASK_USER and conf is not None:
+                conf_dump = conf.model_dump()
+                self.log(f"ממתין לאישור משתמש: {act_he} ({_format_target(act, params)})")
+                self._notify_confirmation_required(conf_dump)
+                return {
+                    "success": False,
+                    "status": "confirmation_required",
+                    "requires_confirmation": True,
+                    "tool_confirmation": conf_dump,
+                }
+            if decision == Decision.DENY:
+                self.log(f"פעולה נדחתה או חסומה בהגדרות הכלים: {act_he}")
+                return {"success": False, "status": "denied", "error": f"Action '{act}' was rejected or disabled."}
 
         focus_err = self._check_focus_steal_gate(
             act,
@@ -1530,6 +1682,8 @@ class ControlBridgeRuntime:
                 "paired": True,
                 "server": "cua-control-server",
                 "driver": "cua-driver",
+                "version": APP_VERSION,
+                "app_version": APP_VERSION,
                 "port": self.cfg.port,
                 "os": sys.platform,
                 "hostname": socket.gethostname(),
@@ -1866,11 +2020,15 @@ class ControlBridgeRuntime:
                     self._active_cua_sessions.discard(_sess)
             _br_sub = str(clean_args.get("action") or "").strip().lower() if act == "browser" else ""
             _br_sub_args = clean_args.get("arguments") if isinstance(clean_args.get("arguments"), dict) else clean_args
+            _prep_args = _br_sub_args if _br_sub in ("browser_prepare", "prepare") else (clean_args if act == "browser_prepare" else {})
+            _prep_strat = _prep_args.get("strategy") if isinstance(_prep_args, dict) else None
+            _prep_is_existing = isinstance(_prep_strat, dict) and str(_prep_strat.get("kind") or "").strip().lower() == "existing_profile"
+            _prep_allow_launch = bool(_prep_args.get("allow_launch", False)) and not _prep_is_existing
             is_launch_req = (
                 (act == "launch_app")
                 or (act == "apps" and bool(str(clean_args.get("launch") or "").strip()))
-                or (act == "browser_prepare" and bool(clean_args.get("allow_launch", True)))
-                or (_br_sub in ("browser_prepare", "prepare") and bool(_br_sub_args.get("allow_launch", True)))
+                or (act == "browser_prepare" and _prep_allow_launch)
+                or (_br_sub in ("browser_prepare", "prepare") and _prep_allow_launch)
             )
             is_bg_guarded_act = act in (
                 "click", "double_click", "right_click", "set_value", "type_text",
@@ -1882,9 +2040,18 @@ class ControlBridgeRuntime:
             elif is_bg_guarded_act:
                 res = self._call_with_action_background_guard(act, clean_args)
             else:
+                d_api = getattr(self, "desktop_api", None)
+                _prep_want_fg = bool(_prep_args) and str(_prep_args.get("delivery_mode") or "").strip().lower() == "foreground"
+                tgt_pids, tgt_hwnds = self._extract_target_ids(act, clean_args)
                 if act == "bring_to_front":
                     self._untrack_guard_from_params(clean_args, claim=True)
-                d_api = getattr(self, "desktop_api", None)
+                elif _prep_want_fg and (tgt_pids or tgt_hwnds):
+                    self._untrack_guard_from_params(clean_args, claim=True)
+                    if d_api is not None and hasattr(d_api, "bring_window_to_foreground_for_agent"):
+                        try:
+                            d_api.bring_window_to_foreground_for_agent(pids=tgt_pids, hwnds=tgt_hwnds)
+                        except Exception:
+                            pass
                 if act == "apps" and clean_args.get("select") and bool(getattr(self.cfg, "agent_background_launch", True)) and d_api is not None and hasattr(d_api, "restore_minimized_agent_hwnds_behind"):
                     try:
                         d_api.restore_minimized_agent_hwnds_behind(pids={int(clean_args.get("select") or 0)})
@@ -1898,7 +2065,151 @@ class ControlBridgeRuntime:
                             d_api.restore_minimized_agent_hwnds_behind(pids=_g_pids, hwnds=_g_hwnds)
                     except Exception:
                         pass
-                res = self.cua.call_tool(act, clean_args)
+                _auto_consent_handle = None
+                _already_confirmed = bool(params.get("confirmed", False) or params.get("confirmation_id"))
+                _consent_ev = threading.Event()
+                _consent_state: dict[str, Any] = {
+                    "conf_id": "",
+                    "decision": True if _already_confirmed else None,
+                    "prompt_seen": False,
+                    "stop_wait": False,
+                }
+                if _already_confirmed:
+                    _consent_ev.set()
+
+                def _on_browser_prompt_visible(info: dict[str, Any]) -> None:
+                    if _already_confirmed or _consent_state.get("prompt_seen"):
+                        return
+                    _consent_state["prompt_seen"] = True
+
+                    def _wait_user_decision() -> None:
+                        target_str = _format_target(act, clean_args)
+                        hint_lines = [
+                            "חלונית האישור נפתחה כעת בדפדפן ברקע (ללא הפרעה לחלון הפעיל).",
+                            "לחיצה על 'אשר' תאשר את ההודעה בדפדפן ברקע ותחבר את השליטה.",
+                        ]
+                        if target_str and target_str != "-":
+                            hint_lines.append(f"יעד: {target_str}")
+                        conf = self.policy.create_pending_confirmation(
+                            act,
+                            hint="\n".join(hint_lines),
+                            kind="browser_consent",
+                            title_he="הדפדפן מבקש אישור לשליטה מרחוק",
+                            payload={
+                                "tool": act,
+                                "args": clean_args,
+                                "kind": "browser_consent",
+                                "target": target_str,
+                                "dialog_hwnd": info.get("dialog_hwnd") if isinstance(info, dict) else 0,
+                                "button_name": info.get("button_name") if isinstance(info, dict) else "",
+                            },
+                        )
+                        _consent_state["conf_id"] = conf.confirmation_id
+                        conf_dump = conf.model_dump()
+                        self.log("בקשת האישור בדפדפן נדלקה ברקע — ממתין לאישור המשתמש (אשר / דחה)")
+                        self._notify_confirmation_required(conf_dump)
+                        dec = self.policy.wait_for_confirmation(
+                            conf.confirmation_id,
+                            timeout_s=50.0,
+                            stop_check=lambda: bool(_consent_state.get("stop_wait")) or self.get_execution_state() == "stopped",
+                        )
+                        if dec is None:
+                            self.policy.resolve_confirmation(conf.confirmation_id, confirmed=False)
+                            self._notify_confirmation_resolved(conf.confirmation_id, False)
+                            _consent_state["decision"] = False
+                        else:
+                            _consent_state["decision"] = bool(dec)
+                        _consent_ev.set()
+
+                    threading.Thread(target=_wait_user_decision, daemon=True, name="browser-consent-wait").start()
+
+                def _on_browser_dialog_closed() -> None:
+                    _consent_state["stop_wait"] = True
+                    cid_x = str(_consent_state.get("conf_id") or "")
+                    if cid_x and _consent_state.get("decision") is None:
+                        self.policy.resolve_confirmation(cid_x, confirmed=False)
+                        self._notify_confirmation_resolved(cid_x, False)
+                    _consent_ev.set()
+
+                if _prep_is_existing and d_api is not None and hasattr(d_api, "start_browser_consent_auto_approver"):
+                    try:
+                        _auto_consent_handle = d_api.start_browser_consent_auto_approver(
+                            pids=tgt_pids,
+                            hwnds=tgt_hwnds,
+                            max_wait_sec=65.0,
+                            require_user_decision=(not _already_confirmed),
+                            on_prompt_visible=(None if _already_confirmed else _on_browser_prompt_visible),
+                            on_dialog_closed=(None if _already_confirmed else _on_browser_dialog_closed),
+                            decision_event=(None if _already_confirmed else _consent_ev),
+                            decision_holder=(None if _already_confirmed else _consent_state),
+                        )
+                    except Exception:
+                        _auto_consent_handle = None
+                res = {}
+                try:
+                    if act == "end_session":
+                        res = self._call_end_session_guarded(clean_args)
+                    else:
+                        res = self.cua.call_tool(act, clean_args)
+                finally:
+                    _consent_state["stop_wait"] = True
+                    _consent_ev.set()
+                    _cs = None
+                    if _auto_consent_handle is not None and hasattr(d_api, "stop_browser_consent_auto_approver"):
+                        try:
+                            _cs = d_api.stop_browser_consent_auto_approver(_auto_consent_handle, restore_fg=(not _prep_want_fg))
+                        except Exception:
+                            _cs = None
+                    _cid_done = str(_consent_state.get("conf_id") or "")
+                    if _cid_done and _consent_state.get("decision") is None:
+                        self.policy.resolve_confirmation(_cid_done, confirmed=False)
+                        self._notify_confirmation_resolved(_cid_done, False)
+                    if _consent_state.get("decision") is False:
+                        self.log(f"השתלטות על הדפדפן נדחתה או פגה לפני תגובה: {act_he}")
+                        res = {
+                            "success": False,
+                            "status": "denied",
+                            "code": "browser_consent_denied_by_user",
+                            "error": "User denied browser remote-debugging approval.",
+                        }
+                    elif isinstance(res, dict) and isinstance(_cs, dict) and _cs.get("clicked"):
+                        res["auto_approved_in_browser"] = True
+                        res["auto_approved_button"] = _cs.get("button_name") or ""
+                    if _prep_is_existing and isinstance(res, dict) and res.get("success"):
+                        _rp = set(tgt_pids)
+                        _rh = set(tgt_hwnds)
+                        try:
+                            if res.get("pid"):
+                                _rp.add(int(res["pid"]))
+                        except Exception:
+                            pass
+                        try:
+                            if res.get("window_id"):
+                                _rh.add(int(res["window_id"]))
+                        except Exception:
+                            pass
+                        self._record_existing_profile_browser(str(clean_args.get("session") or "default"), _rp, _rh)
+                _ref_code = str((res.get("refusal") or {}).get("code") or "") if isinstance(res, dict) else ""
+                if act == "bring_to_front" and _ref_code != "session_ended" and d_api is not None and hasattr(d_api, "bring_window_to_foreground_for_agent"):
+                    try:
+                        fg_res = d_api.bring_window_to_foreground_for_agent(pids=tgt_pids, hwnds=tgt_hwnds)
+                        if isinstance(res, dict) and isinstance(fg_res, dict) and fg_res.get("target_hwnd"):
+                            res["window_id"] = fg_res["target_hwnd"]
+                            res["foreground_hwnd"] = fg_res.get("foreground_hwnd")
+                            res["is_foreground"] = fg_res.get("is_foreground")
+                            if not res.get("success") and fg_res.get("is_foreground"):
+                                res["success"] = True
+                                res.pop("error", None)
+                    except Exception:
+                        pass
+                elif _prep_want_fg and isinstance(res, dict) and res.get("success") and (tgt_pids or tgt_hwnds) and d_api is not None and hasattr(d_api, "bring_window_to_foreground_for_agent") and sys.platform == "win32":
+                    try:
+                        import ctypes as _ct
+                        cur_fg = int(_ct.windll.user32.GetForegroundWindow() or 0)
+                        if hasattr(d_api, "_main_window_hwnd") and cur_fg and cur_fg == d_api._main_window_hwnd():
+                            d_api.bring_window_to_foreground_for_agent(pids=tgt_pids, hwnds=tgt_hwnds)
+                    except Exception:
+                        pass
                 if act == "apps" and clean_args.get("select"):
                     try:
                         self._computer_selected_pid = int(clean_args.get("select") or 0)
@@ -1987,25 +2298,54 @@ class ControlBridgeRuntime:
 
         return {"success": False, "error": f"Unknown action: {act}"}
 
+    def _extract_target_ids(self, act: str, args: dict[str, Any]) -> tuple[set[int], set[int]]:
+        pids: set[int] = set()
+        hwnds: set[int] = set()
+
+        def _scan(obj: Any) -> None:
+            if isinstance(obj, dict):
+                for pk in ("pid", "select", "prepared_pid", "owner_pid", "listener_pid"):
+                    v = obj.get(pk)
+                    if v is not None and not isinstance(v, bool):
+                        try:
+                            pv = int(v)
+                            if pv > 0:
+                                pids.add(pv)
+                        except Exception:
+                            pass
+                for wk in ("window_id", "hwnd", "window"):
+                    v = obj.get(wk)
+                    if v is not None and not isinstance(v, bool):
+                        try:
+                            wv = int(v)
+                            if wv > 0:
+                                hwnds.add(wv)
+                        except Exception:
+                            pass
+                for sub_key in ("target", "arguments"):
+                    if isinstance(obj.get(sub_key), dict):
+                        _scan(obj[sub_key])
+                for list_key in ("steps", "actions"):
+                    if isinstance(obj.get(list_key), list):
+                        for item in obj[list_key]:
+                            _scan(item)
+                for k, v in obj.items():
+                    if k not in ("target", "arguments", "steps", "actions") and isinstance(v, dict):
+                        _scan(v)
+
+        _scan(args)
+        if act == "computer":
+            if self._computer_selected_pid > 0:
+                pids.add(int(self._computer_selected_pid))
+            if self._computer_selected_hwnds:
+                hwnds.update(int(h) for h in self._computer_selected_hwnds if h)
+        return pids, hwnds
+
     def _untrack_guard_from_params(self, args: dict[str, Any], *, claim: bool = False) -> None:
         d_api = getattr(self, "desktop_api", None)
         if d_api is None or not hasattr(d_api, "untrack_agent_windows"):
             return
-        pids: set[int] = set()
-        hwnds: set[int] = set()
-        for src in (args, args.get("target") if isinstance(args.get("target"), dict) else {}):
-            if not isinstance(src, dict):
-                continue
-            if src.get("pid"):
-                try:
-                    pids.add(int(src["pid"]))
-                except Exception:
-                    pass
-            if src.get("window_id"):
-                try:
-                    hwnds.add(int(src["window_id"]))
-                except Exception:
-                    pass
+        pids, hwnds = self._extract_target_ids("", args if isinstance(args, dict) else {})
         if pids or hwnds:
             d_api.untrack_agent_windows(pids=pids, hwnds=hwnds, claim=claim)
 
@@ -2016,7 +2356,19 @@ class ControlBridgeRuntime:
         can_guard = bool(bg_enabled and not want_fg and sys.platform == "win32" and d_api is not None and hasattr(d_api, "snapshot_visible_windows"))
 
         if not can_guard:
-            return self.cua.call_tool(tool_name, clean_args)
+            res = self.cua.call_tool(tool_name, clean_args)
+            if isinstance(res, dict) and res.get("success") and (want_fg or not bg_enabled) and d_api is not None and hasattr(d_api, "bring_window_to_foreground_for_agent"):
+                try:
+                    lpids, lhwnds = self._extract_target_ids(tool_name, clean_args)
+                    rpids, rhwnds = self._extract_target_ids(tool_name, res)
+                    lpids.update(rpids)
+                    lhwnds.update(rhwnds)
+                    if lpids or lhwnds:
+                        time.sleep(0.15)
+                        d_api.bring_window_to_foreground_for_agent(pids=lpids, hwnds=lhwnds)
+                except Exception:
+                    pass
+            return res
 
         prev_fg, before_map = d_api.snapshot_visible_windows()
         _disc_sec = 6.0 if tool_name in ("browser_prepare", "browser") else 4.0
@@ -2100,7 +2452,24 @@ class ControlBridgeRuntime:
         d_api = getattr(self, "desktop_api", None)
         can_guard = bool(bg_enabled and not want_fg and sys.platform == "win32" and d_api is not None and hasattr(d_api, "snapshot_visible_windows"))
         if not can_guard:
-            return self.cua.call_tool(tool_name, clean_args)
+            tgt_pids, tgt_hwnds = self._extract_target_ids(tool_name, clean_args)
+            if want_fg and d_api is not None and (tgt_pids or tgt_hwnds):
+                try:
+                    d_api.untrack_agent_windows(pids=tgt_pids, hwnds=tgt_hwnds, claim=True)
+                    if hasattr(d_api, "bring_window_to_foreground_for_agent"):
+                        d_api.bring_window_to_foreground_for_agent(pids=tgt_pids, hwnds=tgt_hwnds)
+                except Exception:
+                    pass
+            res = self.cua.call_tool(tool_name, clean_args)
+            if want_fg and isinstance(res, dict) and res.get("success") and (tgt_pids or tgt_hwnds) and d_api is not None and hasattr(d_api, "bring_window_to_foreground_for_agent") and sys.platform == "win32":
+                try:
+                    import ctypes as _ct
+                    cur_fg = int(_ct.windll.user32.GetForegroundWindow() or 0)
+                    if hasattr(d_api, "_main_window_hwnd") and cur_fg and cur_fg == d_api._main_window_hwnd():
+                        d_api.bring_window_to_foreground_for_agent(pids=tgt_pids, hwnds=tgt_hwnds)
+                except Exception:
+                    pass
+            return res
 
         target_hwnds: set[int] = set()
         def _collect_target_hwnds(obj: Any) -> None:
@@ -2116,6 +2485,36 @@ class ControlBridgeRuntime:
                 for item in obj:
                     _collect_target_hwnds(item)
         _collect_target_hwnds(clean_args)
+
+        if tool_name == "computer" and not clean_args.get("actions") and not clean_args.get("stop"):
+            if hasattr(d_api, "restore_minimized_agent_hwnds_behind") and (
+                target_hwnds or self._computer_selected_hwnds or self._computer_selected_pid > 0
+            ):
+                try:
+                    _ro_hwnds = target_hwnds or set(self._computer_selected_hwnds)
+                    _ro_pids = {self._computer_selected_pid} if self._computer_selected_pid > 0 else None
+                    d_api.restore_minimized_agent_hwnds_behind(pids=_ro_pids, hwnds=_ro_hwnds or None)
+                except Exception:
+                    pass
+            res = self.cua.call_tool(tool_name, clean_args)
+            import re as _re
+            txt = str((res or {}).get("text") or "")
+            parsed_comp_hwnds: set[int] = set()
+            m_win = _re.search(r"Windows:\s*", txt)
+            if m_win:
+                try:
+                    wmap, _end = json.JSONDecoder().raw_decode(txt, m_win.end())
+                    if isinstance(wmap, dict):
+                        for wk in wmap.keys():
+                            if str(wk).isdigit():
+                                parsed_comp_hwnds.add(int(wk))
+                except Exception:
+                    pass
+            for m_cur in _re.finditer(r"\bwindow\s+(\d{3,})", txt):
+                parsed_comp_hwnds.add(int(m_cur.group(1)))
+            if parsed_comp_hwnds:
+                self._computer_selected_hwnds.update(parsed_comp_hwnds)
+            return res
 
         prev_fg, before_map = d_api.snapshot_visible_windows()
         if tool_name == "computer":
@@ -2791,7 +3190,7 @@ def make_handler(runtime: ControlBridgeRuntime):
                 return
 
             if clean_path == "/screenshot":
-                cap = runtime.cua.legacy_desktop_capture()
+                cap = runtime.cua.legacy_desktop_capture(save_file=True)
                 f = cap.get("screenshot_file_path")
                 if f and Path(f).exists():
                     data = Path(f).read_bytes()
