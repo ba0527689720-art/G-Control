@@ -26,6 +26,7 @@ hidden_imports = [
     "app.policy",
     "app.backup_hook",
     "app.container_sync",
+    "app.image_opt",
     "truststore",
     "webview",
     "webview.platforms.winforms",
