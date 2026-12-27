@@ -1013,7 +1013,7 @@
                   </div>
                   <div class="form-group" id="acc-template-wrap" style="display:none; margin-top:4px;">
                     <label class="form-label">כתובת תבנית מקור (AI Studio)</label>
-                    <input class="field-input" id="acc-template-url" dir="ltr" value="https://ai.studio/apps/5d297ebc-b5e7-42b2-9e1c-bf01c7977983" />
+                    <input class="field-input" id="acc-template-url" dir="ltr" value="https://ai.studio/apps/2e9a19fa-43b5-4765-8f32-3cb74f5c9aaf" />
                   </div>
                 </div>
 
@@ -1357,11 +1357,11 @@
             <div class="more-setting-item">
               <div class="more-setting-row">
                 <div class="more-setting-meta">
-                  <div class="more-setting-title">תרגום מחשבות</div>
-                  <div class="more-setting-sub" id="sub-tr-thoughts">מחשבות ומשימות בלבד</div>
+                  <div class="more-setting-title">תרגום מחשבות וצ׳אט</div>
+                  <div class="more-setting-sub" id="sub-tr-thoughts">מחשבות, משימות והודעות צ׳אט</div>
                 </div>
                 <div class="more-setting-ctrl">
-                  <label class="gc-switch" title="תרגום מחשבות ומשימות לעברית">
+                  <label class="gc-switch" title="תרגום מחשבות, משימות והודעות צ׳אט לעברית">
                     <input type="checkbox" id="sw-tr-thoughts" checked />
                     <span class="gc-switch-track"><span class="gc-switch-thumb"></span></span>
                   </label>
@@ -1609,7 +1609,7 @@
             </div>
             <div class="form-group" id="onb-tpl-wrap" style="display:none;">
               <label class="form-label">כתובת תבנית מקור (AI Studio)</label>
-              <input class="field-input" id="onb-tpl-url" dir="ltr" value="https://ai.studio/apps/5d297ebc-b5e7-42b2-9e1c-bf01c7977983" />
+              <input class="field-input" id="onb-tpl-url" dir="ltr" value="https://ai.studio/apps/2e9a19fa-43b5-4765-8f32-3cb74f5c9aaf" />
             </div>
 
             <div class="prov-box" id="onb-prov-box">
@@ -1762,8 +1762,8 @@
     const state = {
       activeView: "chat",
       settingsTab: "general",
-      sidebarCollapsed: localStorage.getItem("gc_sidebar_collapsed") === "1",
-      drawerOpen: localStorage.getItem("gc_drawer_open") !== "0",
+      sidebarCollapsed: false,
+      drawerOpen: true,
       isDark: localStorage.getItem("gc_theme") === "dark",
       translateThoughts: localStorage.getItem("gc_translate_thoughts") !== "0",
       autoSyncedChatAccounts: {},
@@ -2270,7 +2270,6 @@
       state.splitBrowserOpen = next;
       if (next && !wasOpen && state.drawerOpen) {
         state.drawerOpen = false;
-        localStorage.setItem("gc_drawer_open", "0");
         applyDrawerState();
       }
       if (next) {
@@ -2555,7 +2554,7 @@
       if ($("btn-tr-thoughts-on")) $("btn-tr-thoughts-on").classList.toggle("selected", state.translateThoughts);
       if ($("btn-tr-thoughts-off")) $("btn-tr-thoughts-off").classList.toggle("selected", !state.translateThoughts);
       if ($("sub-tr-thoughts")) {
-        $("sub-tr-thoughts").textContent = state.translateThoughts ? "מחשבות ומשימות בלבד" : "כבוי (מקור באנגלית)";
+        $("sub-tr-thoughts").textContent = state.translateThoughts ? "מחשבות, משימות והודעות צ׳אט" : "כבוי (מקור באנגלית)";
       }
       if (pushBackend && window.pywebview?.api?.chat_set_translate_thoughts) {
         window.pywebview.api.chat_set_translate_thoughts(state.translateThoughts).catch(() => {});
@@ -2935,13 +2934,14 @@
           if (globalAppBox) { globalAppBox.innerHTML = ""; globalAppBox.style.display = "none"; }
         } else {
           const cardsHtml = pending.map((c) => {
-            const titleTxt = c.title_he || (c.kind === "focus_steal" ? "נדרש אישור מעבר לחזית (פוקוס)" : "נדרש אישור פעולה במצב בטוח");
+            const titleTxt = c.title_he || (c.kind === "focus_steal" ? "נדרש אישור מעבר לחזית (פוקוס)" : (c.kind === "browser_consent" ? "הדפדפן מבקש אישור לשליטה מרחוק" : "נדרש אישור פעולה במצב בטוח"));
+            const okTxt = c.kind === "browser_consent" ? "אשר בדפדפן (ברקע)" : "אשר פעולה";
             return `
             <div class="chat-approval-card">
               <div class="chat-approval-title">${escapeHtml(titleTxt)}</div>
               <div class="chat-approval-desc">כלי: <bdi>${escapeHtml(c.tool_name)}</bdi>${c.hint ? ("\n" + escapeHtml(c.hint)) : ""}</div>
               <div class="chat-approval-actions">
-                <button type="button" class="chat-app-btn-ok" onclick="resolveConf('${escapeHtml(c.confirmation_id)}', true)">אשר פעולה</button>
+                <button type="button" class="chat-app-btn-ok" onclick="resolveConf('${escapeHtml(c.confirmation_id)}', true)">${escapeHtml(okTxt)}</button>
                 <button type="button" class="chat-app-btn-no" onclick="resolveConf('${escapeHtml(c.confirmation_id)}', false)">דחה</button>
               </div>
             </div>
@@ -4567,7 +4567,7 @@
     };
     if ($("btn-acc-logout-all")) $("btn-acc-logout-all").addEventListener("click", () => logoutAllAccounts());
 
-    const DEFAULT_PROVISION_TEMPLATE_URL = "https://ai.studio/apps/5d297ebc-b5e7-42b2-9e1c-bf01c7977983";
+    const DEFAULT_PROVISION_TEMPLATE_URL = "https://ai.studio/apps/2e9a19fa-43b5-4765-8f32-3cb74f5c9aaf";
 
     function setAccountEditorMode(mode) {
       const targetMode = mode === "manual" ? "manual" : "auto";
